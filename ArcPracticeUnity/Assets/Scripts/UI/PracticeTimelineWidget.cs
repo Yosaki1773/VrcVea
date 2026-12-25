@@ -34,12 +34,25 @@ namespace ArcPractice.UI
         private double _startMs;
         private double _endMs = 60000.0;
         private int _dragMode = -1; // -1 none, 0 cursor, 1 A handle, 2 B handle
+        private float _glassOpacity = 0.22f;
         private bool _dirty = true;
 
         public event Action<double> PreviewSeekRequested;
+        public event Action<double> PlayheadScrubbed;
         public event Action<bool, double> MarkerChanged;
 
         public bool IsDragging => _dragMode >= 0;
+
+        public void SetGlassOpacity(float opacity01)
+        {
+            float clamped = Mathf.Clamp01(opacity01);
+            if (Mathf.Abs(clamped - _glassOpacity) > 0.005f)
+            {
+                _glassOpacity = clamped;
+                _dirty = true;
+                RedrawIfNeeded();
+            }
+        }
 
         public void Initialize(RawImage targetImage)
         {
@@ -138,6 +151,7 @@ namespace ArcPractice.UI
             else
             {
                 _cursorMs = clamped;
+                PlayheadScrubbed?.Invoke(_cursorMs);
                 PreviewSeekRequested?.Invoke(_cursorMs);
             }
 
@@ -169,28 +183,32 @@ namespace ArcPractice.UI
             if (!_dirty || _texture == null || _pixels == null) return;
             _dirty = false;
 
-            Color32 bgDark = new Color32(15, 12, 27, 232);
-            Color32 bgMid = new Color32(23, 18, 39, 232);
-            Color32 topBandBot = new Color32(28, 22, 46, 238);
-            Color32 topBandTop = new Color32(39, 30, 62, 238);
-            Color32 bottomBg = new Color32(12, 10, 22, 238);
-            Color32 abFill = new Color32(58, 152, 198, 72);
-            Color32 abEdgeGlow = new Color32(126, 212, 245, 165);
-            Color32 gridLine = new Color32(140, 128, 182, 34);
-            Color32 centerAxis = new Color32(165, 152, 208, 60);
-            Color32 wavePlayedAura = new Color32(78, 192, 232, 195);
-            Color32 wavePlayedCore = new Color32(156, 238, 255, 255);
-            Color32 waveFutureAura = new Color32(122, 110, 154, 185);
-            Color32 waveFutureCore = new Color32(166, 154, 200, 235);
-            Color32 sixKeyTint = new Color32(214, 102, 216, 175);
+            byte bodyA = (byte)Mathf.RoundToInt(Mathf.Lerp(56f, 215f, _glassOpacity));
+            byte topA = (byte)Mathf.RoundToInt(Mathf.Lerp(74f, 224f, _glassOpacity));
+            byte botA = (byte)Mathf.RoundToInt(Mathf.Lerp(68f, 224f, _glassOpacity));
+
+            Color32 bgDark = new Color32(15, 12, 27, bodyA);
+            Color32 bgMid = new Color32(23, 18, 39, bodyA);
+            Color32 topBandBot = new Color32(28, 22, 46, topA);
+            Color32 topBandTop = new Color32(39, 30, 62, topA);
+            Color32 bottomBg = new Color32(12, 10, 22, botA);
+            Color32 abFill = new Color32(72, 168, 216, (byte)Mathf.RoundToInt(Mathf.Lerp(54f, 84f, _glassOpacity)));
+            Color32 abEdgeGlow = new Color32(154, 224, 252, 200);
+            Color32 gridLine = new Color32(180, 168, 224, 52);
+            Color32 centerAxis = new Color32(198, 184, 240, 82);
+            Color32 wavePlayedAura = new Color32(84, 202, 244, 215);
+            Color32 wavePlayedCore = new Color32(174, 244, 255, 255);
+            Color32 waveFutureAura = new Color32(168, 152, 214, 175);
+            Color32 waveFutureCore = new Color32(216, 206, 248, 230);
+            Color32 sixKeyTint = new Color32(226, 114, 228, 200);
             Color32 goldA = new Color32(248, 214, 122, 255);
             Color32 goldADark = new Color32(180, 140, 52, 255);
             Color32 pinkB = new Color32(226, 142, 252, 255);
             Color32 pinkBDark = new Color32(154, 76, 194, 255);
             Color32 white = new Color32(255, 255, 255, 255);
-            Color32 whiteGlow = new Color32(180, 232, 255, 95);
-            Color32 outerBorder = new Color32(198, 184, 236, 155);
-            Color32 railRule = new Color32(180, 166, 220, 75);
+            Color32 whiteGlow = new Color32(180, 232, 255, 118);
+            Color32 outerBorder = new Color32(224, 212, 252, 198);
+            Color32 railRule = new Color32(204, 190, 240, 105);
 
             int usableW = TexWidth - PadX * 2;
             int ax = PadX + Mathf.Clamp(Mathf.RoundToInt((float)(_startMs / _durationMs) * usableW), 0, usableW);

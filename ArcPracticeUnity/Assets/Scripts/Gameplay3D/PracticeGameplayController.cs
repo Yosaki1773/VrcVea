@@ -587,7 +587,7 @@ namespace ArcPractice.Gameplay3D
             if (_transport.PracticeEnabled && _transport.HasPendingLeadInResume)
             {
                 _transport.ConsumePendingLeadInResume();
-                StartPracticeSegmentFromLeadIn();
+                StartPracticeSegmentFromLeadIn(useResumeCursor: true);
                 return;
             }
 
@@ -599,7 +599,7 @@ namespace ArcPractice.Gameplay3D
                 SyncMusicOnSeek(_chartTimeMs);
         }
 
-        private void StartPracticeSegmentFromLeadIn()
+        private void StartPracticeSegmentFromLeadIn(bool useResumeCursor = false)
         {
             _isPaused = false;
             _musicStartedForSegment = false;
@@ -609,11 +609,13 @@ namespace ArcPractice.Gameplay3D
             _audioPlayer.ResetHitSoundDeduplication();
             _hud.ResetScoreRoll(0.0);
 
-            double leadStartMs = _transport.ComputeLeadInChartTimeMs(_speedConfig.PlaybackRate);
+            double targetStartMs = useResumeCursor ? _transport.ActiveResumeStartMs : _transport.SegmentStartMs;
+            _transport.SetActiveLeadInTarget(targetStartMs);
+            double leadStartMs = _transport.ComputeLeadInForTargetMs(targetStartMs, _speedConfig.PlaybackRate);
             _chartTimeMs = leadStartMs;
             _clock.Reset(_chartTimeMs, _speedConfig.PlaybackRate);
-            // Skip notes strictly before SegmentStartMs so lead-in doesn't auto-hit earlier notes
-            _judgmentEngine.Reset(_transport.SegmentStartMs);
+            // Skip notes strictly before targetStartMs so lead-in doesn't auto-hit earlier notes
+            _judgmentEngine.Reset(targetStartMs);
             SyncMusicOnSeek(_chartTimeMs);
         }
 
@@ -622,7 +624,7 @@ namespace ArcPractice.Gameplay3D
             _hud.PauseAndPractice.HideAll();
             if (_transport.PracticeEnabled)
             {
-                StartPracticeSegmentFromLeadIn();
+                StartPracticeSegmentFromLeadIn(useResumeCursor: !_transport.LoopEnabled);
             }
             else
             {
@@ -692,7 +694,13 @@ namespace ArcPractice.Gameplay3D
                 scrollFollowsRate: ScrollFollowsRate,
                 baseScrollSpeed: BaseScrollSpeed);
 
-            _transport.ApplyPracticeSettings(draft.SegmentStartMs, draft.SegmentEndMs, draft.LoopEnabled, enablePractice: true);
+            double? customResumeMs = draft.UsePreviewCursorAsResumePoint ? draft.PreviewCursorMs : (double?)null;
+            _transport.ApplyPracticeSettings(
+                draft.SegmentStartMs,
+                draft.SegmentEndMs,
+                draft.LoopEnabled,
+                enablePractice: true,
+                resumeStartMs: customResumeMs);
 
             if (RateCenti == 100)
             {
@@ -740,10 +748,12 @@ namespace ArcPractice.Gameplay3D
                 }
             }
 
-            // Preview at SegmentStartMs and RETURN TO PAUSED OVERLAY; clicking Resume starts from A - 3.000s lead-in!
+            // Keep preview at the resolved start point (waveform cursor if scrubbed, else SegmentStartMs)
+            // and RETURN TO PAUSED OVERLAY; clicking Resume starts from target - 3.000s lead-in!
             _isPreviewingInPracticePanel = false;
-            _chartTimeMs = _transport.SegmentStartMs;
+            _chartTimeMs = _transport.ActiveResumeStartMs;
             _clock.Reset(_chartTimeMs, _speedConfig.PlaybackRate);
+            _judgmentEngine?.Reset(_chartTimeMs);
             _audioPlayer.StopMusic();
             _musicStartedForSegment = false;
             _isPaused = true;
@@ -830,13 +840,13 @@ namespace ArcPractice.Gameplay3D
                 AdvancePhaseAndClock(dt, nowSec * 1000.0);
 
             bool isActivelyPlaying = !_isPaused && _phase == PlaybackPhase.Playing;
-            bool inPracticeLeadIn = _transport.PracticeEnabled && _chartTimeMs < _transport.SegmentStartMs;
+            bool inPracticeLeadIn = _transport.PracticeEnabled && _chartTimeMs < _transport.CurrentLeadInTargetMs;
             bool judgmentSuspended = !isActivelyPlaying || _chartTimeMs < 0.0 || inPracticeLeadIn || _isPreviewingInPracticePanel;
 
             if (isActivelyPlaying && inPracticeLeadIn)
             {
                 double rem = _transport.RemainingLeadInWallSec(_chartTimeMs, _speedConfig.PlaybackRate);
-                _hud.PauseAndPractice.SetStatusToast(true, $"预备 {rem:F1}s  →  起点 {GameplayPauseAndPracticeOverlay.FormatTime(_transport.SegmentStartMs)}");
+                _hud.PauseAndPractice.SetStatusToast(true, $"预备 {rem:F1}s  →  起点 {GameplayPauseAndPracticeOverlay.FormatTime(_transport.CurrentLeadInTargetMs)}");
             }
             else if (isActivelyPlaying)
             {
@@ -961,7 +971,7 @@ namespace ArcPractice.Gameplay3D
                         var action = _transport.EvaluateBoundary(_chartTimeMs);
                         if (action == PracticeSegmentBoundaryAction.LoopToStartLeadIn)
                         {
-                            StartPracticeSegmentFromLeadIn();
+                            StartPracticeSegmentFromLeadIn(useResumeCursor: false);
                             return;
                         }
                         if (action == PracticeSegmentBoundaryAction.PauseAtEndBoundary)

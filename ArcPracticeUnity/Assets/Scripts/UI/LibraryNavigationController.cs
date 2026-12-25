@@ -246,16 +246,17 @@ namespace ArcPractice.UI
         private void RefreshBackgroundTexture()
         {
             if (_bgPhotoImage == null || _gameplay == null || _gameplay.SkinManager == null) return;
-            string bgPath = _gameplay.SkinManager.AssetPath("img/1080/bg_select_dark.jpg")
-                ?? _gameplay.SkinManager.AssetPath("img/1080/bg_select_light.jpg")
-                ?? _gameplay.SkinManager.AssetPath("img/bg/1080/base_conflict.jpg");
+            // Authentic Arcaea Song Select pearlescent crystal background (Image #14)
+            string bgPath = _gameplay.SkinManager.AssetPath("img/1080/bg_select_light.jpg")
+                ?? _gameplay.SkinManager.AssetPath("img/1080/bg_select_dark.jpg")
+                ?? _gameplay.SkinManager.AssetPath("img/bg/1080/base_light.jpg");
             var tex = !string.IsNullOrEmpty(bgPath)
                 ? _gameplay.TextureLoader.LoadTexture(bgPath, TextureWrapMode.Clamp, false)
                 : null;
             if (tex != null)
             {
                 _bgPhotoImage.texture = tex;
-                _bgPhotoImage.color = new Color(0.55f, 0.52f, 0.68f, 1f);
+                _bgPhotoImage.color = new Color(0.96f, 0.95f, 0.99f, 1f);
                 if (_bgPhotoFitter != null && tex.height > 0)
                     _bgPhotoFitter.aspectRatio = (float)tex.width / tex.height;
             }
@@ -266,12 +267,12 @@ namespace ArcPractice.UI
             var rootRect = CreateRect(canvasRoot, "LibraryNavigationRoot", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _rootGo = rootRect.gameObject;
 
-            // Authentic Arcaea crystal dark atmospheric background (bg_select_dark.jpg + frosted violet veil)
+            // Authentic Arcaea Song Select pearlescent light crystal background (Image #14)
             var bgMask = CreateRect(rootRect, "LibraryBgMask", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             bgMask.gameObject.AddComponent<RectMask2D>();
             var bgPhotoRect = CreateRect(bgMask, "LibraryBgPhoto", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _bgPhotoImage = bgPhotoRect.gameObject.AddComponent<RawImage>();
-            _bgPhotoImage.color = new Color(0.08f, 0.07f, 0.14f, 1f);
+            _bgPhotoImage.color = new Color(0.86f, 0.85f, 0.92f, 1f);
             _bgPhotoImage.raycastTarget = true;
             _bgPhotoFitter = bgPhotoRect.gameObject.AddComponent<AspectRatioFitter>();
             _bgPhotoFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
@@ -279,28 +280,27 @@ namespace ArcPractice.UI
 
             var veil = CreateRect(rootRect, "CrystalVeil", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             var veilImg = veil.gameObject.AddComponent<Image>();
-            veilImg.color = new Color(0.07f, 0.06f, 0.13f, 0.72f);
+            veilImg.color = new Color(0.94f, 0.92f, 0.98f, 0.24f);
             veilImg.raycastTarget = false;
 
-            // Top Crystal Header Bar (responsive: left brand + tabs, right action chips)
+            // Frosted Pearlescent Top Header Bar (matching Image #14 top bar with dark plum typography & crystal chips)
             var header = CreateRect(rootRect, "TopHeader", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 66f));
             var headerBg = header.gameObject.AddComponent<Image>();
-            headerBg.color = new Color(0.11f, 0.09f, 0.20f, 0.92f);
-            var headerRule = CreateRect(header, "BottomRule", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.5f));
-            headerRule.gameObject.AddComponent<Image>().color = new Color(0.84f, 0.80f, 0.98f, 0.45f);
+            headerBg.color = new Color(0.95f, 0.94f, 0.99f, 0.90f);
+            var headerRule = CreateRect(header, "BottomRule", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 2f));
+            headerRule.gameObject.AddComponent<Image>().color = new Color(0.46f, 0.38f, 0.64f, 0.45f);
 
-            // Brand emblem with cyan diamond pip
-            var brandPip = CreateRect(header, "BrandPip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(22f, 0f), new Vector2(12f, 12f));
+            // Brand emblem with crystal magenta-violet diamond pip
+            var brandPip = CreateRect(header, "BrandPip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(22f, 0f), new Vector2(13f, 13f));
             var brandPipImg = brandPip.gameObject.AddComponent<Image>();
             brandPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
-            brandPipImg.color = new Color(0.68f, 0.92f, 1f, 1f);
+            brandPipImg.color = new Color(0.52f, 0.26f, 0.62f, 1f);
 
-            var brand = CreateText(header, "Brand", "ARC PRACTICE", _numFont, 20, TextAnchor.MiddleLeft, Color.white);
-            AddShadow(brand);
+            var brand = CreateText(header, "Brand", "ARC PRACTICE", _numFont, 20, TextAnchor.MiddleLeft, new Color(0.20f, 0.16f, 0.30f, 1f));
             SetAnchored(brand.rectTransform, 0f, 0.5f, 0f, 0.5f, 36f, 9f, 180f, 30f);
 
-            var brandSub = CreateText(header, "BrandSub", "曲库中心", _cjkFont, 12, TextAnchor.MiddleLeft, new Color(0.76f, 0.82f, 0.98f, 0.88f));
-            SetAnchored(brandSub.rectTransform, 0f, 0.5f, 0f, 0.5f, 36f, -13f, 140f, 22f);
+            var brandSub = CreateText(header, "BrandSub", "楽曲選択 · 曲库中心", _cjkFont, 12, TextAnchor.MiddleLeft, new Color(0.42f, 0.36f, 0.56f, 0.94f));
+            SetAnchored(brandSub.rectTransform, 0f, 0.5f, 0f, 0.5f, 36f, -13f, 160f, 22f);
 
             // Left-Anchored Navigation Tabs
             var tabsGroup = CreateRect(header, "TabsGroup", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(214f, 0f), new Vector2(360f, 44f));
@@ -339,15 +339,15 @@ namespace ArcPractice.UI
             CreateToolbarChip(actionsGroup, "复制路径", 84f, false, OnCopySandboxPath);
             CreateToolbarChip(actionsGroup, "返回游玩", 92f, true, CloseLibraryAndResumeGameplay);
 
-            // Translucent Status Feedback Ribbon
+            // Sleek Dark-Plum Status Feedback Ribbon (high contrast over pearlescent crystal background)
             var statusBar = CreateRect(rootRect, "StatusStrip", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -66f), new Vector2(0f, 32f));
-            statusBar.gameObject.AddComponent<Image>().color = new Color(0.08f, 0.06f, 0.16f, 0.78f);
+            statusBar.gameObject.AddComponent<Image>().color = new Color(0.18f, 0.14f, 0.30f, 0.86f);
             var statusPip = CreateRect(statusBar, "StatusPip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(22f, 0f), new Vector2(7f, 7f));
             var statusPipImg = statusPip.gameObject.AddComponent<Image>();
             statusPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
-            statusPipImg.color = new Color(0.70f, 0.88f, 1f, 0.90f);
+            statusPipImg.color = new Color(0.70f, 0.90f, 1f, 0.95f);
 
-            _statusBannerText = CreateText(statusBar, "StatusText", "就绪 · 可导入 ZIP / 文件夹、管理 403×717 竖版曲包封面或全局替换背景与轨道", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.86f, 0.90f, 0.98f, 0.94f));
+            _statusBannerText = CreateText(statusBar, "StatusText", "就绪 · 点击右侧菱形难度开始游玩 · 按住曲目横条向右滑动可置顶或删除", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.92f, 0.94f, 1f, 0.96f));
             _statusBannerText.rectTransform.anchorMin = new Vector2(0f, 0f);
             _statusBannerText.rectTransform.anchorMax = new Vector2(1f, 1f);
             _statusBannerText.rectTransform.offsetMin = new Vector2(34f, 0f);
@@ -466,22 +466,34 @@ namespace ArcPractice.UI
                 AddSidebarRow(sideContent, p.DisplayName, count.ToString(), _selectedPackId == pid, () => { _selectedPackId = pid; RefreshCurrentTab(); });
             }
 
-            // Right Main Scrollable Crystal Song Cards
+            // Right Main Scrollable Crystal Song Cards (Pinned songs sorted to top!)
+            SwipeableSongRow.CloseAnyOpenRow();
             CreateCrystalScrollList(_contentHost, "SongListScroll", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(258f, 0f), Vector2.zero, out var songContent);
 
-            int shown = 0;
+            var filteredSongs = new List<SongEntry>();
             for (int i = 0; i < _repository.Songlist.Songs.Count; i++)
             {
                 var song = _repository.Songlist.Songs[i];
                 if (_selectedPackId != "all" && !string.Equals(song.Set, _selectedPackId, StringComparison.OrdinalIgnoreCase))
                     continue;
-                shown++;
-                BuildSongCardRow(songContent, song);
+                filteredSongs.Add(song);
             }
 
-            if (shown == 0)
+            // Show pinned songs first while preserving relative order
+            for (int pass = 0; pass < 2; pass++)
             {
-                var empty = CreateText(songContent, "EmptyHint", "当前曲包暂无谱面 · 可点击顶部「导入 ZIP」「导入文件夹」或「扫描 Inbox」导入", _cjkFont, 17, TextAnchor.MiddleCenter, new Color(0.80f, 0.80f, 0.92f, 0.92f));
+                bool wantPinned = pass == 0;
+                for (int i = 0; i < filteredSongs.Count; i++)
+                {
+                    if (filteredSongs[i].IsPinned != wantPinned) continue;
+                    BuildSongCardRow(songContent, filteredSongs[i]);
+                }
+            }
+
+            if (filteredSongs.Count == 0)
+            {
+                var empty = CreateText(songContent, "EmptyHint", "当前曲包暂无谱面 · 可点击顶部「导入 ZIP」「导入文件夹」或「扫描 Inbox」导入", _cjkFont, 17, TextAnchor.MiddleCenter, new Color(0.92f, 0.90f, 1f, 0.96f));
+                AddShadow(empty);
                 var le = empty.gameObject.AddComponent<LayoutElement>();
                 le.preferredHeight = 96f;
             }
@@ -497,113 +509,278 @@ namespace ArcPractice.UI
 
         private void BuildSongCardRow(Transform parent, SongEntry song)
         {
-            var rowGo = new GameObject("Song_" + song.Id);
-            rowGo.transform.SetParent(parent, false);
-            var rowBg = rowGo.AddComponent<Image>();
-            rowBg.sprite = HexagonUiFactory.GetGlassPanelSprite();
-            rowBg.type = Image.Type.Sliced;
-            rowBg.color = new Color(0.95f, 0.92f, 1f, 0.90f);
-            var le = rowGo.AddComponent<LayoutElement>();
-            le.preferredHeight = 104f;
+            const float rowHeight = 104f;
+            const float drawerWidth = 192f;
+            string songId = song.Id;
+            string songDir = _repository.GetSongDirectory(songId);
+
+            // Clipped outer container holding (1) hidden left swipe action drawer + (2) sliding foreground song card
+            var containerGo = new GameObject("Song_" + songId);
+            containerGo.transform.SetParent(parent, false);
+            var containerRect = containerGo.AddComponent<RectTransform>();
+            containerGo.AddComponent<RectMask2D>();
+            var le = containerGo.AddComponent<LayoutElement>();
+            le.preferredHeight = rowHeight;
             le.flexibleWidth = 1f;
 
-            // Left side-theme accent bar (Light cyan / Conflict purple / Colorless ice-white)
-            var side = ChartVisualSideExtensions.Resolve(song.Side, song.Bg);
-            Color sideColor = side switch
+            // 1. Underlay Left Action Drawer (hidden behind card; revealed when swiping the song strip right!)
+            var drawerRect = CreateRect(containerGo.transform, "SwipeActionDrawer",
+                new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f),
+                new Vector2(4f, 0f), new Vector2(drawerWidth - 8f, -8f));
+            var drawerBg = drawerRect.gameObject.AddComponent<Image>();
+            drawerBg.sprite = HexagonUiFactory.GetInputFieldSprite();
+            drawerBg.type = Image.Type.Sliced;
+            drawerBg.color = new Color(0.14f, 0.11f, 0.24f, 0.92f);
+
+            // Pin / Unpin action button (left slot)
+            var pinRect = CreateRect(drawerRect, "BtnPinSong",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(6f, 0f), new Vector2(84f, 78f));
+            var pinImg = pinRect.gameObject.AddComponent<Image>();
+            pinImg.sprite = HexagonUiFactory.GetMiniChipActiveSprite();
+            pinImg.type = Image.Type.Sliced;
+            pinImg.color = song.IsPinned
+                ? new Color(0.42f, 0.78f, 1.00f, 0.98f)
+                : new Color(1.00f, 0.80f, 0.34f, 0.98f);
+            pinRect.gameObject.AddComponent<Button>().onClick.AddListener(() =>
             {
-                ChartVisualSide.Conflict => new Color(0.76f, 0.36f, 0.88f, 0.95f),
-                ChartVisualSide.Colorless => new Color(0.88f, 0.92f, 1.00f, 0.95f),
-                ChartVisualSide.Lephon => new Color(0.88f, 0.30f, 0.44f, 0.95f),
-                _ => new Color(0.42f, 0.82f, 0.96f, 0.95f)
-            };
-            var sideBar = CreateRect(rowGo.transform, "SideAccent", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(4f, -24f));
-            sideBar.gameObject.AddComponent<Image>().color = sideColor;
-
-            // Framed Jacket with crisp border
-            string songDir = _repository.GetSongDirectory(song.Id);
-            string jacketPath = Path.Combine(songDir, "1080_base.jpg");
-            if (!File.Exists(jacketPath)) jacketPath = Path.Combine(songDir, "base.jpg");
-
-            var jFrame = CreateRect(rowGo.transform, "JacketFrame", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 0f), new Vector2(82f, 82f));
-            jFrame.gameObject.AddComponent<Image>().color = new Color(0.86f, 0.84f, 0.98f, 0.45f);
-            var jRect = CreateRect(jFrame, "Jacket", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-3f, -3f));
-            var jImg = jRect.gameObject.AddComponent<RawImage>();
-            jImg.texture = _gameplay.TextureLoader.LoadTexture(jacketPath, TextureWrapMode.Clamp, false) ?? _gameplay.TextureLoader.WhiteFallback;
-
-            // Title & Metadata
-            var titleTxt = CreateText(rowGo.transform, "Title", song.DisplayTitle, SelectFontForLabel(_titleFont, song.DisplayTitle, _cjkFont), 20, TextAnchor.MiddleLeft, Color.white);
-            AddShadow(titleTxt);
-            SetAnchored(titleTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -10f, 540f, 32f);
-
-            string sideTag = side switch { ChartVisualSide.Conflict => "Conflict", ChartVisualSide.Colorless => "Colorless", ChartVisualSide.Lephon => "Lephon", _ => "Light" };
-            var artistTxt = CreateText(rowGo.transform, "Artist", $"{song.Artist}   ·   BPM {song.Bpm}   ·   {sideTag}", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.82f, 0.84f, 0.95f, 0.90f));
-            SetAnchored(artistTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -42f, 560f, 24f);
-
-            // Chamfered Crystal Difficulty Launch Pills
-            float pillX = 114f;
-            if (song.Difficulties != null)
-            {
-                for (int d = 0; d < song.Difficulties.Count; d++)
+                try
                 {
-                    var diff = song.Difficulties[d];
-                    string aff = Path.Combine(songDir, $"{diff.RatingClass}.aff");
-                    if (!File.Exists(aff)) continue;
-                    int cls = diff.RatingClass;
-                    string tag = cls switch { 0 => "PST", 1 => "PRS", 2 => "FTR", 3 => "BYD", 4 => "ETR", _ => "FTR" };
-                    Color pillCol = cls switch
-                    {
-                        0 => new Color(0.24f, 0.72f, 0.90f, 0.96f),
-                        1 => new Color(0.32f, 0.76f, 0.48f, 0.96f),
-                        2 => new Color(0.64f, 0.34f, 0.80f, 0.96f),
-                        3 => new Color(0.84f, 0.24f, 0.36f, 0.96f),
-                        4 => new Color(0.46f, 0.40f, 0.84f, 0.96f),
-                        _ => new Color(0.64f, 0.34f, 0.80f, 0.96f)
-                    };
-                    string plus = diff.RatingPlus == true ? "+" : "";
-                    var pRect = CreateRect(rowGo.transform, $"Diff_{cls}", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(pillX, 11f), new Vector2(104f, 30f));
-                    var pImg = pRect.gameObject.AddComponent<Image>();
-                    pImg.sprite = HexagonUiFactory.GetMiniChipSprite();
-                    pImg.type = Image.Type.Sliced;
-                    pImg.color = pillCol;
-                    var pBtn = pRect.gameObject.AddComponent<Button>();
-                    var capturedSong = song;
-                    pBtn.onClick.AddListener(() => LaunchSong(capturedSong, cls, songDir));
-
-                    var dPip = CreateRect(pRect, "Pip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(14f, 0f), new Vector2(7f, 7f));
-                    var dPipImg = dPip.gameObject.AddComponent<Image>();
-                    dPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
-                    dPipImg.color = Color.white;
-
-                    var pTxt = CreateText(pRect, "Txt", $"{tag} {diff.Rating}{plus}", _numFont, 14, TextAnchor.MiddleCenter, Color.white);
-                    AddShadow(pTxt);
-                    pTxt.rectTransform.anchorMin = Vector2.zero;
-                    pTxt.rectTransform.anchorMax = Vector2.one;
-                    pTxt.rectTransform.offsetMin = new Vector2(14f, 0f);
-                    pTxt.rectTransform.offsetMax = new Vector2(-4f, 0f);
-                    pillX += 110f;
+                    bool nowPinned = _repository.TogglePinSong(songId);
+                    SetStatus(nowPinned
+                        ? $"已置顶歌曲「{song.DisplayTitle}」"
+                        : $"已取消置顶「{song.DisplayTitle}」");
+                    RefreshCurrentTab();
                 }
-            }
+                catch (Exception ex) { SetStatus("置顶操作失败：" + ex.Message); }
+            });
+            var pinPip = CreateRect(pinRect, "Pip", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 14f), new Vector2(10f, 10f));
+            var pinPipImg = pinPip.gameObject.AddComponent<Image>();
+            pinPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pinPipImg.color = Color.white;
+            pinPipImg.raycastTarget = false;
+            var pinTxt = CreateText(pinRect, "T", song.IsPinned ? "取消置顶" : "置顶", _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(pinTxt);
+            SetAnchored(pinTxt.rectTransform, 0.5f, 0.5f, 0.5f, 0.5f, 0f, -10f, 80f, 26f);
 
-            // Right-side Delete crystal chip
-            string songId = song.Id;
-            var delRect = CreateRect(rowGo.transform, "DelSong", new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(68f, 34f));
+            // Delete action button (right slot inside drawer — hidden until swiped right!)
+            var delRect = CreateRect(drawerRect, "BtnDeleteSong",
+                new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                new Vector2(-6f, 0f), new Vector2(84f, 78f));
             var delImg = delRect.gameObject.AddComponent<Image>();
-            delImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+            delImg.sprite = HexagonUiFactory.GetMiniChipActiveSprite();
             delImg.type = Image.Type.Sliced;
-            delImg.color = new Color(0.85f, 0.36f, 0.44f, 0.90f);
+            delImg.color = new Color(1.00f, 0.36f, 0.46f, 0.98f);
             delRect.gameObject.AddComponent<Button>().onClick.AddListener(() =>
             {
                 try
                 {
                     _repository.DeleteSong(songId);
-                    SetStatus($"已删除歌曲 {song.DisplayTitle}（可点击右上角「撤销」一键恢复）");
+                    SetStatus($"已删除歌曲「{song.DisplayTitle}」（可点击右上角「撤销」一键恢复）");
                     RefreshCurrentTab();
                 }
                 catch (Exception ex) { SetStatus("删除失败：" + ex.Message); }
             });
-            var delTxt = CreateText(delRect, "T", "删除", _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            var delPip = CreateRect(delRect, "Pip", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 14f), new Vector2(10f, 10f));
+            var delPipImg = delPip.gameObject.AddComponent<Image>();
+            delPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            delPipImg.color = new Color(1f, 0.85f, 0.88f, 1f);
+            delPipImg.raycastTarget = false;
+            var delTxt = CreateText(delRect, "T", "删除", _cjkFont, 15, TextAnchor.MiddleCenter, Color.white);
             AddShadow(delTxt);
-            StretchFull(delTxt.rectTransform);
+            SetAnchored(delTxt.rectTransform, 0.5f, 0.5f, 0.5f, 0.5f, 0f, -10f, 80f, 26f);
+
+            // 2. Foreground Sliding Crystal Song Strip
+            var cardRect = CreateRect(containerGo.transform, "SongCardForeground",
+                Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            var rowBg = cardRect.gameObject.AddComponent<Image>();
+            rowBg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            rowBg.type = Image.Type.Sliced;
+            rowBg.color = song.IsPinned
+                ? new Color(1.00f, 0.97f, 0.92f, 0.94f)
+                : new Color(0.95f, 0.93f, 1.00f, 0.92f);
+            rowBg.raycastTarget = true;
+
+            var swiper = cardRect.gameObject.AddComponent<SwipeableSongRow>();
+            swiper.Configure(cardRect, drawerWidth);
+
+            // Subtle left swipe-affordance grip + side-theme accent bar
+            var side = ChartVisualSideExtensions.Resolve(song.Side, song.Bg);
+            Color sideColor = side switch
+            {
+                ChartVisualSide.Conflict => new Color(0.78f, 0.36f, 0.90f, 0.96f),
+                ChartVisualSide.Colorless => new Color(0.90f, 0.94f, 1.00f, 0.96f),
+                ChartVisualSide.Lephon => new Color(0.90f, 0.30f, 0.44f, 0.96f),
+                _ => new Color(0.38f, 0.82f, 0.96f, 0.96f)
+            };
+            var sideBar = CreateRect(cardRect, "SideAccent", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(5f, 0f), new Vector2(4f, -24f));
+            var sideBarImg = sideBar.gameObject.AddComponent<Image>();
+            sideBarImg.color = song.IsPinned ? new Color(0.98f, 0.82f, 0.42f, 1f) : sideColor;
+            sideBarImg.raycastTarget = false;
+
+            // Framed Jacket with crisp border
+            string jacketPath = Path.Combine(songDir, "1080_base.jpg");
+            if (!File.Exists(jacketPath)) jacketPath = Path.Combine(songDir, "base.jpg");
+
+            var jFrame = CreateRect(cardRect, "JacketFrame", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 0f), new Vector2(82f, 82f));
+            var jFrameImg = jFrame.gameObject.AddComponent<Image>();
+            jFrameImg.color = new Color(0.90f, 0.88f, 1f, 0.55f);
+            jFrameImg.raycastTarget = false;
+            var jRect = CreateRect(jFrame, "Jacket", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-3f, -3f));
+            var jImg = jRect.gameObject.AddComponent<RawImage>();
+            jImg.texture = _gameplay.TextureLoader.LoadTexture(jacketPath, TextureWrapMode.Clamp, false) ?? _gameplay.TextureLoader.WhiteFallback;
+            jImg.raycastTarget = false;
+
+            // Song Title + optional Pinned golden diamond badge
+            float titleLeft = 114f;
+            if (song.IsPinned)
+            {
+                var pinBadge = CreateRect(cardRect, "PinnedBadge", new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(114f, -18f), new Vector2(54f, 22f));
+                var pbImg = pinBadge.gameObject.AddComponent<Image>();
+                pbImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+                pbImg.type = Image.Type.Sliced;
+                pbImg.color = new Color(0.94f, 0.72f, 0.26f, 0.96f);
+                pbImg.raycastTarget = false;
+                var pbTxt = CreateText(pinBadge, "T", "置顶", _cjkFont, 11, TextAnchor.MiddleCenter, Color.white);
+                AddShadow(pbTxt);
+                StretchFull(pbTxt.rectTransform);
+                titleLeft = 174f;
+            }
+
+            var titleTxt = CreateText(cardRect, "Title", song.DisplayTitle, SelectFontForLabel(_titleFont, song.DisplayTitle, _cjkFont), 21, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(titleTxt);
+            SetAnchored(titleTxt.rectTransform, 0f, 1f, 0f, 1f, titleLeft, -14f, 440f, 32f);
+
+            string sideTag = side switch { ChartVisualSide.Conflict => "Conflict", ChartVisualSide.Colorless => "Colorless", ChartVisualSide.Lephon => "Lephon", _ => "Light" };
+            var artistTxt = CreateText(cardRect, "Artist", $"{song.Artist}", _cjkFont, 14, TextAnchor.MiddleLeft, new Color(0.86f, 0.88f, 0.98f, 0.94f));
+            AddShadow(artistTxt);
+            SetAnchored(artistTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -48f, 440f, 24f);
+
+            var metaTxt = CreateText(cardRect, "Meta", $"BPM {song.Bpm}   ·   {sideTag}   ·   右滑操作", _cjkFont, 12, TextAnchor.MiddleLeft, new Color(0.74f, 0.78f, 0.92f, 0.82f));
+            SetAnchored(metaTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -73f, 360f, 20f);
+
+            // Right-Side Authentic Arcaea Faceted Diamond Difficulty Badges (matching Image #14 top-left!)
+            if (song.Difficulties != null && song.Difficulties.Count > 0)
+            {
+                var playableDiffs = new List<DifficultyEntry>(song.Difficulties.Count);
+                for (int d = 0; d < song.Difficulties.Count; d++)
+                {
+                    var diff = song.Difficulties[d];
+                    string aff = Path.Combine(songDir, $"{diff.RatingClass}.aff");
+                    if (File.Exists(aff)) playableDiffs.Add(diff);
+                }
+                playableDiffs.Sort((a, b) => a.RatingClass.CompareTo(b.RatingClass));
+
+                var diffHost = CreateRect(cardRect, "DifficultyDiamonds",
+                    new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                    new Vector2(-18f, 0f), new Vector2(Mathf.Max(80f, playableDiffs.Count * 84f), 88f));
+                var hlg = diffHost.gameObject.AddComponent<HorizontalLayoutGroup>();
+                hlg.spacing = 10f;
+                hlg.childControlWidth = false;
+                hlg.childControlHeight = false;
+                hlg.childAlignment = TextAnchor.MiddleRight;
+
+                var capturedSong = song;
+                for (int d = 0; d < playableDiffs.Count; d++)
+                {
+                    var diff = playableDiffs[d];
+                    int cls = diff.RatingClass;
+                    BuildArcaeaDifficultyDiamondButton(diffHost, diff, () => LaunchSong(capturedSong, cls, songDir));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Authentic Arcaea rotated faceted diamond difficulty button matching Image #14 top-left:
+        /// Cyan PAST / Emerald PRESENT / Magenta FUTURE / Crimson BEYOND / Indigo ETERNAL.
+        /// </summary>
+        private void BuildArcaeaDifficultyDiamondButton(Transform parent, DifficultyEntry diff, Action onClick)
+        {
+            int cls = diff.RatingClass;
+            string fullName = cls switch
+            {
+                0 => "PAST",
+                1 => "PRESENT",
+                2 => "FUTURE",
+                3 => "BEYOND",
+                4 => "ETERNAL",
+                _ => "FUTURE"
+            };
+            Color gemColor = cls switch
+            {
+                0 => new Color(0.24f, 0.66f, 0.80f, 1f), // Sky Cyan (PAST)
+                1 => new Color(0.43f, 0.69f, 0.28f, 1f), // Emerald Green (PRESENT)
+                2 => new Color(0.59f, 0.21f, 0.53f, 1f), // Magenta Plum (FUTURE)
+                3 => new Color(0.68f, 0.14f, 0.24f, 1f), // Crimson Red (BEYOND)
+                4 => new Color(0.39f, 0.31f, 0.69f, 1f), // Royal Indigo (ETERNAL)
+                _ => new Color(0.59f, 0.21f, 0.53f, 1f)
+            };
+            Color labelAccent = cls switch
+            {
+                0 => new Color(0.68f, 0.94f, 1.00f, 1f),
+                1 => new Color(0.78f, 0.98f, 0.68f, 1f),
+                2 => new Color(0.98f, 0.74f, 0.96f, 1f),
+                3 => new Color(1.00f, 0.70f, 0.76f, 1f),
+                4 => new Color(0.82f, 0.78f, 1.00f, 1f),
+                _ => Color.white
+            };
+            string ratingStr = diff.Rating + (diff.RatingPlus ? "+" : "");
+
+            var cellRect = CreateRect(parent, $"DiffDiamond_{cls}",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(74f, 84f));
+
+            // Click target covers the full diamond cell
+            var hitImg = cellRect.gameObject.AddComponent<Image>();
+            hitImg.color = new Color(0f, 0f, 0f, 0f);
+            var btn = cellRect.gameObject.AddComponent<Button>();
+            btn.onClick.AddListener(() => onClick?.Invoke());
+
+            // Subtle outer double-diamond highlight ring for Future / Beyond / Eternal
+            if (cls >= 2)
+            {
+                var haloRect = CreateRect(cellRect, "Halo",
+                    new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                    new Vector2(0f, 4f), new Vector2(72f, 72f));
+                var haloImg = haloRect.gameObject.AddComponent<Image>();
+                haloImg.sprite = HexagonUiFactory.GetDifficultyDiamondSprite();
+                haloImg.color = new Color(labelAccent.r, labelAccent.g, labelAccent.b, 0.36f);
+                haloImg.raycastTarget = false;
+            }
+
+            // Faceted 45° rotated crystal diamond gem
+            var gemRect = CreateRect(cellRect, "Gem",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, 4f), new Vector2(64f, 64f));
+            var gemImg = gemRect.gameObject.AddComponent<Image>();
+            gemImg.sprite = HexagonUiFactory.GetSongSelectDiamondSprite();
+            gemImg.color = gemColor;
+            gemImg.raycastTarget = false;
+
+            btn.targetGraphic = gemImg;
+            var colors = btn.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+            colors.pressedColor = new Color(0.82f, 0.82f, 0.88f, 1f);
+            btn.colors = colors;
+
+            // Bold numeric difficulty rating centered inside diamond (e.g. 7+, 9, 10+, 12)
+            int numFontSize = ratingStr.Length >= 3 ? 21 : 24;
+            var numTxt = CreateText(gemRect, "Rating", ratingStr, _numFont, numFontSize, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(numTxt);
+            SetAnchored(numTxt.rectTransform, 0.5f, 0.5f, 0.5f, 0.5f, 0f, 2f, 62f, 32f);
+
+            // Crisp frosted bottom label ribbon (PAST / PRESENT / FUTURE / BEYOND / ETERNAL) like Image #14
+            var lblBack = CreateRect(cellRect, "LabelBack",
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 2f), new Vector2(66f, 16f));
+            var lblBackImg = lblBack.gameObject.AddComponent<Image>();
+            lblBackImg.color = new Color(0.11f, 0.08f, 0.20f, 0.76f);
+            lblBackImg.raycastTarget = false;
+
+            var clsTxt = CreateText(lblBack, "Class", fullName, _numFont, 10, TextAnchor.MiddleCenter, labelAccent);
+            AddShadow(clsTxt);
+            StretchFull(clsTxt.rectTransform);
         }
 
         private void LaunchSong(SongEntry song, int ratingClass, string songDir)

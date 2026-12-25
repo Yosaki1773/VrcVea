@@ -73,6 +73,18 @@ namespace ArcPractice.Tests
             Assert.IsTrue(transport.ApplyPracticeSettings(10000.0, 20000.0, loopEnabled: false));
             Assert.AreEqual(PracticeSegmentBoundaryAction.PauseAtEndBoundary, transport.EvaluateBoundary(20000.0));
 
+            // Waveform cursor scrub + Apply preserves exact scrubbed time point (bug regression check!)
+            Assert.IsTrue(transport.ApplyPracticeSettings(0.0, 120000.0, loopEnabled: false, enablePractice: true, resumeStartMs: 74500.0));
+            Assert.AreEqual(74500.0, transport.ActiveResumeStartMs, 1e-6);
+            Assert.AreEqual(74500.0, transport.CurrentLeadInTargetMs, 1e-6);
+            Assert.AreEqual(71500.0, transport.ComputeLeadInForTargetMs(transport.ActiveResumeStartMs, 1.0), 1e-6);
+            Assert.AreEqual(73000.0, transport.ComputeLeadInForTargetMs(transport.ActiveResumeStartMs, 0.5), 1e-6);
+
+            // Scrubbing past B automatically expands B to chart end so playback does not stall on frame 1
+            Assert.IsTrue(transport.ApplyPracticeSettings(10000.0, 30000.0, loopEnabled: true, enablePractice: true, resumeStartMs: 85000.0));
+            Assert.AreEqual(85000.0, transport.ActiveResumeStartMs, 1e-6);
+            Assert.AreEqual(120000.0, transport.SegmentEndMs, 1e-6);
+
             // Time parser checks
             Assert.IsTrue(GameplayPauseAndPracticeOverlay.TryParseTimeMs("1:23.456", out double parsed1));
             Assert.AreEqual(83456.0, parsed1, 1e-3);
@@ -172,6 +184,37 @@ namespace ArcPractice.Tests
                     0x00, 0x00, 0x00, 0x00, 0xFF, 0xD9
                 };
                 Assert.AreEqual(6, PackCoverManager.ReadJpegExifOrientation(fakeExifJpeg));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Test]
+        public void LibraryRepository_TogglePinSongPersistsAndSupportsUndo()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "arc_pin_test_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var repo = new LibraryRepository(tempDir);
+                var song = new SongEntry(
+                    "test_pin_song",
+                    new System.Collections.Generic.Dictionary<string, string> { ["en"] = "Pin Song" },
+                    "Artist");
+                repo.UpsertSong(song);
+                Assert.IsFalse(repo.Songlist.Songs[0].IsPinned);
+
+                Assert.IsTrue(repo.TogglePinSong("test_pin_song"));
+                Assert.IsTrue(repo.Songlist.Songs[0].IsPinned);
+
+                // Reload from disk to verify arc_pinned persistence
+                var reloaded = new LibraryRepository(tempDir);
+                Assert.IsTrue(reloaded.Songlist.Songs[0].IsPinned);
+
+                // Atomic Undo reverts pin state cleanly
+                repo.UndoLastChange();
+                Assert.IsFalse(repo.Songlist.Songs[0].IsPinned);
             }
             finally
             {

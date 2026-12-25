@@ -329,6 +329,20 @@ namespace ArcPractice.Library
             SaveToDisk();
         }
 
+        public bool TogglePinSong(string id)
+        {
+            int idx = Songlist.Songs.FindIndex(s => string.Equals(s.Id, id, StringComparison.Ordinal));
+            if (idx < 0)
+                throw new LibraryException(LibraryErrorKind.NotFound, $"Item '{id}' not found.");
+
+            var song = Songlist.Songs[idx];
+            bool nextPinned = !song.IsPinned;
+            CaptureUndo(nextPinned ? $"置顶歌曲 {song.DisplayTitle}" : $"取消置顶 {song.DisplayTitle}");
+            song.IsPinned = nextPinned;
+            SaveToDisk();
+            return nextPinned;
+        }
+
         // MARK: - Single-Step Undo
 
         public void UndoLastChange()

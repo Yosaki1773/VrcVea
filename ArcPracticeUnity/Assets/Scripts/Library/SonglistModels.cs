@@ -604,6 +604,7 @@ namespace ArcPractice.Library
         public string Bg { get; set; }
         public long Date { get; set; }
         public string Version { get; set; }
+        public bool IsPinned { get; set; }
         public List<DifficultyEntry> Difficulties { get; set; }
         public List<KeyValuePair<string, JsonValue>> ExtraFields { get; }
 
@@ -622,7 +623,8 @@ namespace ArcPractice.Library
             long? date = null,
             string version = "1.0",
             List<DifficultyEntry> difficulties = null,
-            List<KeyValuePair<string, JsonValue>> extraFields = null)
+            List<KeyValuePair<string, JsonValue>> extraFields = null,
+            bool isPinned = false)
         {
             Id = id ?? Guid.NewGuid().ToString("N");
             TitleLocalized = titleLocalized != null
@@ -639,6 +641,7 @@ namespace ArcPractice.Library
             Bg = bg ?? "base_light";
             Date = date ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             Version = version ?? "1.0";
+            IsPinned = isPinned;
             Difficulties = difficulties ?? new List<DifficultyEntry>();
             ExtraFields = extraFields ?? new List<KeyValuePair<string, JsonValue>>();
         }
@@ -666,7 +669,7 @@ namespace ArcPractice.Library
 
             return new SongEntry(
                 Id, TitleLocalized, Artist, Bpm, BpmBase, Set, Category,
-                AudioPreview, AudioPreviewEnd, Side, Bg, Date, Version, diffsCopy, extraCopy);
+                AudioPreview, AudioPreviewEnd, Side, Bg, Date, Version, diffsCopy, extraCopy, IsPinned);
         }
 
         public JsonValue ToJson()
@@ -698,6 +701,8 @@ namespace ArcPractice.Library
                 new KeyValuePair<string, JsonValue>("version", JsonValue.FromString(Version)),
                 new KeyValuePair<string, JsonValue>("difficulties", JsonValue.FromArray(diffValues))
             };
+            if (IsPinned)
+                pairs.Add(new KeyValuePair<string, JsonValue>("arc_pinned", JsonValue.FromBool(true)));
             pairs.AddRange(ExtraFields);
             return JsonValue.FromObject(pairs);
         }
@@ -707,7 +712,7 @@ namespace ArcPractice.Library
             var known = new HashSet<string>(StringComparer.Ordinal)
             {
                 "id", "title_localized", "artist", "bpm", "bpm_base", "set", "category",
-                "audioPreview", "audioPreviewEnd", "side", "bg", "date", "version", "difficulties"
+                "audioPreview", "audioPreviewEnd", "side", "bg", "date", "version", "difficulties", "arc_pinned"
             };
             var extra = new List<KeyValuePair<string, JsonValue>>();
             if (obj != null && obj.Kind == JsonValueKind.Object)
@@ -752,7 +757,8 @@ namespace ArcPractice.Library
                 date: obj != null && obj.TryGetProperty("date", out var dVal) ? dVal.AsLong(0) : 0,
                 version: obj != null && obj.TryGetProperty("version", out var vVal) ? vVal.AsString("1.0") : "1.0",
                 difficulties: diffs,
-                extraFields: extra);
+                extraFields: extra,
+                isPinned: obj != null && obj.TryGetProperty("arc_pinned", out var pinVal) && pinVal.AsBool(false));
         }
     }
 
