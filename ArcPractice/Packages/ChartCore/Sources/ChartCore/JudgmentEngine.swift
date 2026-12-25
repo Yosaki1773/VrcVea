@@ -54,6 +54,8 @@ public struct HitEffectEvent: Equatable, Sendable {
     public let worldY: Double
     public let spawnChartTimeMs: Double
     public let isSkyHit: Bool
+    /// `true` for continuous Hold/Arc ticks (floating PURE badge only; no full tap shockwave explosion).
+    public let isContinuousTick: Bool
 
     public init(
         grade: JudgmentGrade,
@@ -61,7 +63,8 @@ public struct HitEffectEvent: Equatable, Sendable {
         worldX: Double,
         worldY: Double,
         spawnChartTimeMs: Double,
-        isSkyHit: Bool
+        isSkyHit: Bool,
+        isContinuousTick: Bool = false
     ) {
         self.grade = grade
         self.bias = bias
@@ -69,6 +72,7 @@ public struct HitEffectEvent: Equatable, Sendable {
         self.worldY = worldY
         self.spawnChartTimeMs = spawnChartTimeMs
         self.isSkyHit = isSkyHit
+        self.isContinuousTick = isContinuousTick
     }
 }
 
@@ -406,8 +410,7 @@ public final class JudgmentEngine {
             var idx = holdNextTickIndex[h.globalIndex] ?? 0
             while idx < h.ticksMs.count && Double(h.ticksMs[idx]) <= chartTimeMs {
                 recordHit(grade: .shinyPure, realOffsetMs: 0.0, isTap: false)
-                sounds.append(.arcTick)
-                spawnEffect(grade: .shinyPure, bias: .exact, wx: h.worldX, wy: 0.05, chartMs: chartTimeMs, realSec: hostRealSec, isSky: false)
+                spawnEffect(grade: .shinyPure, bias: .exact, wx: h.worldX, wy: 0.05, chartMs: chartTimeMs, realSec: hostRealSec, isSky: false, isContinuousTick: true)
                 idx += 1
             }
             holdNextTickIndex[h.globalIndex] = idx
@@ -423,8 +426,7 @@ public final class JudgmentEngine {
                 let wx = (pos.x - 0.5) * 2.0
                 let wy = 0.36 + pos.y * 1.48
                 recordHit(grade: .shinyPure, realOffsetMs: 0.0, isTap: false)
-                sounds.append(.arcTick)
-                spawnEffect(grade: .shinyPure, bias: .exact, wx: wx, wy: wy, chartMs: chartTimeMs, realSec: hostRealSec, isSky: true)
+                spawnEffect(grade: .shinyPure, bias: .exact, wx: wx, wy: wy, chartMs: chartTimeMs, realSec: hostRealSec, isSky: true, isContinuousTick: true)
                 idx += 1
             }
             arcNextTickIndex[a.globalIndex] = idx
@@ -569,8 +571,7 @@ public final class JudgmentEngine {
                 let tickMs = Double(h.ticksMs[idx])
                 if isHeld && calibratedChartMs >= tickMs {
                     recordHit(grade: .shinyPure, realOffsetMs: 0.0, isTap: false)
-                    sounds.append(.arcTick)
-                    spawnEffect(grade: .shinyPure, bias: .exact, wx: h.worldX, wy: 0.05, chartMs: rawChartMs, realSec: hostRealSec, isSky: false)
+                    spawnEffect(grade: .shinyPure, bias: .exact, wx: h.worldX, wy: 0.05, chartMs: rawChartMs, realSec: hostRealSec, isSky: false, isContinuousTick: true)
                     idx += 1
                 } else if !isHeld && calibratedChartMs - tickMs > farChartWindow {
                     recordLost()
@@ -642,8 +643,7 @@ public final class JudgmentEngine {
                 let tickMs = Double(a.ticksMs[idx])
                 if isHeldWithGrace && calibratedChartMs >= tickMs {
                     recordHit(grade: .shinyPure, realOffsetMs: 0.0, isTap: false)
-                    sounds.append(.arcTick)
-                    spawnEffect(grade: .shinyPure, bias: .exact, wx: wx, wy: wy, chartMs: rawChartMs, realSec: hostRealSec, isSky: true)
+                    spawnEffect(grade: .shinyPure, bias: .exact, wx: wx, wy: wy, chartMs: rawChartMs, realSec: hostRealSec, isSky: true, isContinuousTick: true)
                     idx += 1
                 } else if !isHeldWithGrace && calibratedChartMs - tickMs > farChartWindow {
                     recordLost()
@@ -706,7 +706,8 @@ public final class JudgmentEngine {
         wy: Double,
         chartMs: Double,
         realSec: Double,
-        isSky: Bool
+        isSky: Bool,
+        isContinuousTick: Bool = false
     ) {
         let ev = HitEffectEvent(
             grade: grade,
@@ -714,7 +715,8 @@ public final class JudgmentEngine {
             worldX: wx,
             worldY: wy,
             spawnChartTimeMs: chartMs,
-            isSkyHit: isSky
+            isSkyHit: isSky,
+            isContinuousTick: isContinuousTick
         )
         activeEffects.append((ev, realSec))
     }

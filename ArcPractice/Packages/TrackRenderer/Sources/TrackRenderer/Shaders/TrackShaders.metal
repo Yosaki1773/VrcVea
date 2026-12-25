@@ -19,9 +19,10 @@ struct TexturedVertexOut {
     float4 position [[position]];
     float2 texCoord;
     float4 color;
+    float worldZ;
 };
 
-// MARK: - Dual-Layer Background Pass (base bg + *_clear/*_diamond foreground + bg_darken + distort + redline)
+// MARK: - Dual-Layer Background Pass (base bg + *_clear/*_diamond foreground + subtle bg_darken + distort + redline)
 
 vertex TexturedVertexOut backgroundVertex(
     uint vertexID [[vertex_id]]
@@ -42,6 +43,7 @@ vertex TexturedVertexOut backgroundVertex(
     out.position = float4(positions[vertexID], 0.999, 1.0);
     out.texCoord = uvs[vertexID];
     out.color = float4(1.0);
+    out.worldZ = 0.0;
     return out;
 }
 
@@ -65,10 +67,11 @@ fragment float4 backgroundFragment(
     // Subtle vertical breathing motion for companion `*_clear.png` / `*_diamond.png` foreground layer
     float2 ovUV = float2(uv.x, clamp(uv.y + sin(u.timeSeconds * 0.85) * 0.008, 0.0, 1.0));
     float4 ovColor = bgOverlayTexture.sample(linearSampler, ovUV);
-    float3 composed = mix(texColor.rgb, ovColor.rgb, ovColor.a * 0.88);
+    float3 composed = mix(texColor.rgb, ovColor.rgb, ovColor.a * 0.92);
 
+    // Keep crystal flanks vibrant and luminous as in authentic Arcaea gameplay
     float4 vignette = darkenTexture.sample(linearSampler, in.texCoord);
-    float3 rgb = mix(composed * 0.94, composed * vignette.rgb, vignette.a * 0.45);
+    float3 rgb = mix(composed, composed * vignette.rgb, vignette.a * 0.24);
 
     if (u.redlinePulse > 0.001) {
         float edgeMask = smoothstep(0.15, 0.85, abs(uv.x - 0.5) * 2.0);
@@ -77,7 +80,7 @@ fragment float4 backgroundFragment(
     return float4(rgb, 1.0);
 }
 
-// MARK: - 3D Textured, Additive Glow & Solid Geometry Passes
+// MARK: - 3D Textured, Additive Glow & Solid Geometry Passes (with Smooth Horizon Fade)
 
 vertex TexturedVertexOut trackVertex(
     TexturedVertexIn in [[stage_in]],
@@ -87,6 +90,7 @@ vertex TexturedVertexOut trackVertex(
     out.position = u.viewProjection * float4(in.position, 1.0);
     out.texCoord = in.texCoord;
     out.color = in.color;
+    out.worldZ = in.position.z;
     return out;
 }
 
@@ -99,6 +103,7 @@ vertex TexturedVertexOut screenSpaceVertex(
     out.position = float4(in.position.xy, 0.0, 1.0);
     out.texCoord = in.texCoord;
     out.color = in.color;
+    out.worldZ = 0.0;
     return out;
 }
 
@@ -108,11 +113,13 @@ fragment float4 trackTexturedFragment(
     sampler activeSampler [[sampler(0)]]
 ) {
     float4 sampleColor = tex.sample(activeSampler, in.texCoord);
-    return float4(sampleColor.rgb * in.color.rgb, sampleColor.a * in.color.a);
+    float horizonFade = smoothstep(-28.0, -21.0, in.worldZ);
+    return float4(sampleColor.rgb * in.color.rgb, sampleColor.a * in.color.a * horizonFade);
 }
 
 fragment float4 solidColorFragment(
     TexturedVertexOut in [[stage_in]]
 ) {
-    return in.color;
+    float horizonFade = smoothstep(-28.0, -21.0, in.worldZ);
+    return float4(in.color.rgb, in.color.a * horizonFade);
 }

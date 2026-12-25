@@ -98,6 +98,9 @@ public struct PracticePlayerView: View {
     @State private var isSixKeyActive: Bool = false
     @State private var stats = JudgmentStats()
     @State private var loopRange = LoopRange()
+    @State private var showClearBanner = false
+    @State private var showResultOverlay = false
+    @State private var hasTriggeredEndSequence = false
     @State private var errorMessage: String?
 
     public init(song: SongEntry, ratingClass: Int = 2, chartFileURL: URL, audioFileURL: URL) {
@@ -143,6 +146,7 @@ public struct PracticePlayerView: View {
                             self.isSixKeyActive = frameOut.visualSnapshot.scene.isSixKeyActive
                             self.stats = frameOut.judgment.stats
                             self.isPlaying = (frameOut.clockSample.phase == .playing || frameOut.clockSample.leadInRemainingSec > 0)
+                            self.checkEndOfChartSequence(chartTimeMs: frameOut.clockSample.chartTimeMs)
                         }
                     }
                 )
@@ -219,6 +223,34 @@ public struct PracticePlayerView: View {
                 .padding(20)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
+
+            // 4. Authentic End-of-Chart Track Clear Banner (`PURE MEMORY` / `FULL RECALL` / `TRACK COMPLETE`)
+            if showClearBanner && !showResultOverlay {
+                TrackClearBannerView(stats: stats, skin: activeSkin)
+                    .allowsHitTesting(false)
+            }
+
+            // 5. Authentic Result Summary Screen Overlay (with `img/grade/*.png` & practice offset stats)
+            if showResultOverlay {
+                PracticeResultOverlayView(
+                    song: song,
+                    difficultyText: difficultyBannerText(),
+                    difficultyColor: difficultyTintColor(),
+                    jacketURL: skinManager.resolveSongJacketURL(in: chartFileURL.deletingLastPathComponent()),
+                    stats: stats,
+                    speedRateText: preferences.speedConfig.formattedRate,
+                    isAutoPlay: preferences.autoPlayEnabled,
+                    skin: activeSkin,
+                    gradeImageURL: skinManager.resolveGradeImageURL(forScore: stats.score),
+                    onRetry: {
+                        resetEndSequenceAndReplay()
+                    },
+                    onBack: {
+                        dismiss()
+                    }
+                )
+                .transition(.opacity)
+            }
         }
         .onLongPressGesture(minimumDuration: 1.0) {
             isPanelVisible = true
@@ -239,28 +271,62 @@ public struct PracticePlayerView: View {
         VStack(spacing: 6) {
             if stats.combo >= 2 {
                 Text("\(stats.combo)")
-                    .font(AppTypography.comboFont(size: 72))
+                    .font(AppTypography.comboFont(size: 74))
                     .foregroundStyle(
                         isLightSideUI
-                            ? Color(red: 0.34, green: 0.22, blue: 0.44).opacity(0.62)
-                            : Color.white.opacity(0.66)
+                            ? Color(red: 0.42, green: 0.30, blue: 0.48).opacity(0.72)
+                            : Color.white.opacity(0.72)
                     )
-                    .shadow(color: Color.white.opacity(isLightSideUI ? 0.45 : 0.20), radius: 6)
+                    .shadow(color: Color.white.opacity(isLightSideUI ? 0.55 : 0.25), radius: 5)
 
-                // PM / FR dual indicator dots directly beneath combo count
+                // Authentic PM / FR dual indicator dots directly beneath combo count (`dot_pm.png` / `dot_fr.png`)
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(stats.isPureMemory ? Color(red: 0.42, green: 0.88, blue: 0.98) : Color.gray.opacity(0.32))
-                        .frame(width: 7, height: 7)
-                        .shadow(color: stats.isPureMemory ? .cyan : .clear, radius: 4)
-                    Circle()
-                        .fill(stats.isFullRecall ? Color(red: 0.78, green: 0.48, blue: 0.96) : Color.gray.opacity(0.32))
-                        .frame(width: 7, height: 7)
-                        .shadow(color: stats.isFullRecall ? .purple : .clear, radius: 4)
+                    pmDotIndicator
+                    frDotIndicator
                 }
             }
         }
-        .offset(y: 44) // Positioned on track center directly below the mid-screen Sky Input line
+        .offset(y: 42)
+    }
+
+    @ViewBuilder
+    private var pmDotIndicator: some View {
+        #if canImport(UIKit)
+        if let url = activeSkin?.pmDotURL, let uiImg = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: uiImg)
+                .resizable()
+                .frame(width: 9, height: 9)
+                .opacity(stats.isPureMemory ? 1.0 : 0.22)
+        } else {
+            Circle()
+                .fill(stats.isPureMemory ? Color(red: 0.34, green: 0.86, blue: 0.96) : Color.gray.opacity(0.28))
+                .frame(width: 7, height: 7)
+        }
+        #else
+        Circle()
+            .fill(stats.isPureMemory ? Color(red: 0.34, green: 0.86, blue: 0.96) : Color.gray.opacity(0.28))
+            .frame(width: 7, height: 7)
+        #endif
+    }
+
+    @ViewBuilder
+    private var frDotIndicator: some View {
+        #if canImport(UIKit)
+        if let url = activeSkin?.frDotURL, let uiImg = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: uiImg)
+                .resizable()
+                .frame(width: 9, height: 9)
+                .opacity(stats.isFullRecall ? 1.0 : 0.22)
+        } else {
+            Circle()
+                .fill(stats.isFullRecall ? Color(red: 0.78, green: 0.46, blue: 0.96) : Color.gray.opacity(0.28))
+                .frame(width: 7, height: 7)
+        }
+        #else
+        Circle()
+            .fill(stats.isFullRecall ? Color(red: 0.78, green: 0.46, blue: 0.96) : Color.gray.opacity(0.28))
+            .frame(width: 7, height: 7)
+        #endif
     }
 
     private var topLeftPauseAndGauge: some View {
@@ -274,21 +340,28 @@ public struct PracticePlayerView: View {
 
                 ZStack(alignment: .bottom) {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.black.opacity(0.55))
-                        .frame(width: 14, height: 158)
+                        .fill(Color.black.opacity(0.62))
+                        .frame(width: 16, height: 224)
                     RoundedRectangle(cornerRadius: 2)
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(red: 0.32, green: 0.86, blue: 0.95),
-                                    Color(red: 0.62, green: 0.38, blue: 0.90)
+                                    Color(red: 0.36, green: 0.88, blue: 0.98),
+                                    Color(red: 0.64, green: 0.40, blue: 0.92),
+                                    Color(red: 0.46, green: 0.22, blue: 0.56)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-                        .frame(width: 10, height: max(4, CGFloat(practiceRecollectionRate / 100.0) * 154))
-                        .padding(.bottom, 2)
+                        .frame(width: 11, height: max(4, CGFloat(practiceRecollectionRate / 100.0) * 218))
+                        .padding(.bottom, 3)
+
+                    // 70% Clear threshold marker line
+                    Rectangle()
+                        .fill(Color.white.opacity(0.85))
+                        .frame(width: 16, height: 1.5)
+                        .offset(y: -156)
                 }
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
@@ -496,7 +569,7 @@ public struct PracticePlayerView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button {
-                    transport?.replay(atHostTime: CACurrentMediaTime())
+                    resetEndSequenceAndReplay()
                 } label: {
                     Label("重播", systemImage: "arrow.counterclockwise")
                 }
@@ -561,6 +634,9 @@ public struct PracticePlayerView: View {
                     currentTimeMs: currentTimeMs,
                     loopRange: loopRange,
                     onScrubChanged: { targetMs in
+                        hasTriggeredEndSequence = false
+                        showClearBanner = false
+                        showResultOverlay = false
                         _ = transport?.scrub(toChartTimeMs: targetMs)
                         currentTimeMs = targetMs
                     },
@@ -651,6 +727,15 @@ public struct PracticePlayerView: View {
             if let arcWav = skin.arcAudioURL {
                 try? backend.preloadHitSound(.skyTap, fileURL: arcWav)
             }
+            if let pureWav = skin.trackPureAudioURL {
+                try? backend.preloadHitSound(.custom("__sys_track_pure"), fileURL: pureWav)
+            }
+            if let clearWav = skin.trackClearAudioURL {
+                try? backend.preloadHitSound(.custom("__sys_track_clear"), fileURL: clearWav)
+            }
+            if let gradeWav = skin.gradeAppearAudioURL {
+                try? backend.preloadHitSound(.custom("__sys_grade_appear"), fileURL: gradeWav)
+            }
             let uniqueCustomSfx = Set(doc.allArcs.map(\.hitSound).filter { !$0.isEmpty && $0.lowercased() != "none" })
             for fxName in uniqueCustomSfx {
                 if let customURL = skinManager.resolveCustomArcSFX(named: fxName, songDirectory: songDir) {
@@ -689,6 +774,41 @@ public struct PracticePlayerView: View {
         } catch {
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    private func checkEndOfChartSequence(chartTimeMs: Double) {
+        guard !hasTriggeredEndSequence,
+              !loopRange.isEnabled,
+              let doc = document,
+              doc.maxTimeMs > 0,
+              chartTimeMs >= Double(doc.maxTimeMs) + 950.0 else {
+            return
+        }
+        hasTriggeredEndSequence = true
+        withAnimation(.easeOut(duration: 0.25)) {
+            showClearBanner = true
+        }
+        if stats.isPureMemory || stats.isFullRecall {
+            transport?.backend.playHitSound(.custom("__sys_track_pure"))
+        } else {
+            transport?.backend.playHitSound(.custom("__sys_track_clear"))
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            guard self.hasTriggeredEndSequence else { return }
+            withAnimation(.easeInOut(duration: 0.32)) {
+                self.showResultOverlay = true
+            }
+            self.transport?.backend.playHitSound(.custom("__sys_grade_appear"))
+        }
+    }
+
+    private func resetEndSequenceAndReplay() {
+        hasTriggeredEndSequence = false
+        showClearBanner = false
+        showResultOverlay = false
+        transport?.replay(atHostTime: CACurrentMediaTime())
     }
 
     private func syncCalibration() {

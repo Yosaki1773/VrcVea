@@ -40,8 +40,8 @@ public struct SimultaneousConnectionAnchor: Equatable, Sendable {
 /// ray-unprojected multi-touch coordinates, and simultaneous note connection anchors.
 public enum TrackGeometry6K {
     public static let laneWidth: Float = 1.0
-    public static let trackNearZ: Float = 0.85
-    public static let trackFarZ: Float = -24.0
+    public static let trackNearZ: Float = 1.60
+    public static let trackFarZ: Float = -28.0
     public static let judgmentLineZ: Float = 0.0
     public static let skyBaseY: Float = 0.36
     public static let skyHeightScale: Float = 1.48
@@ -130,10 +130,11 @@ public enum TrackGeometry6K {
 
     public static func effectiveCameraPose(from snapshot: ChartVisualSnapshot) -> EffectiveCameraPose {
         let ew = Float(min(max(snapshot.scene.enwidenCameraProgress, 0.0), 1.0))
-        // Calibrated to match authentic Arcaea steep perspective:
-        // judgment line at ~85% screen height, far horizon at ~21% height, sky input centered at ~50% height.
-        let basePos = SIMD3<Float>(0.0, 2.25 + ew * 0.72, 2.15 + ew * 1.15)
-        let baseRot = SIMD3<Float>(-23.5 - ew * 1.8, 0.0, 0.0)
+        // Calibrated directly against vulcanus.mp4 (4:3 & 16:9):
+        // judgment line at ~79% screen height, Sky Input at ~45%, far horizon fading smoothly at ~15.5%,
+        // and near track extending past 100% bottom edge with zero gap.
+        let basePos = SIMD3<Float>(0.0, 2.28 + ew * 0.72, 2.25 + ew * 1.15)
+        let baseRot = SIMD3<Float>(-25.8 - ew * 1.8, 0.0, 0.0)
 
         let cam = snapshot.camera
         let pos = basePos + SIMD3<Float>(

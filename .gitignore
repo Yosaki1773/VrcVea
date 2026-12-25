@@ -1,6 +1,7 @@
-# Local binaries, staged skin packs & large third-party media packs
+# Local binaries, screen recordings, staged skin packs & large third-party media packs
 *.ipa
 *.zip
+*.mp4
 .DS_Store
 /*.aff
 - Absolute Nihil/

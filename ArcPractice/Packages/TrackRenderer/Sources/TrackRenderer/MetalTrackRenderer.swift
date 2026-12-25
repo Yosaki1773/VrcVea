@@ -140,6 +140,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
     private var heightIndicatorTexture: MTLTexture
 
     private var hitParticleSheetTexture: MTLTexture
+    private var touchEffectSheetTexture: MTLTexture?
     private var arcHoldParticleTexture: MTLTexture
     private var burstFlareTexture: MTLTexture
     private var hitPureBadgeTexture: MTLTexture
@@ -334,6 +335,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         self.hitParticleSheetTexture = Self.loadTexture(device: device, url: skin.hitParticleSheetURL)
             ?? ProceduralSkinTextureGenerator.makeHitParticleSheet4x4(device: device, isDark: isDark)
             ?? white
+        self.touchEffectSheetTexture = Self.loadTexture(device: device, url: skin.touchEffectSheetURL)
         self.arcHoldParticleTexture = Self.loadTexture(device: device, url: skin.arcHoldParticleURL) ?? self.arcCapTexture
         self.burstFlareTexture = Self.loadTexture(device: device, url: skin.burstFlareURL) ?? self.arcHoldParticleTexture
         self.hitPureBadgeTexture = Self.loadTexture(device: device, url: skin.hitPureBadgeURL)
@@ -572,30 +574,31 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         let clip = vp * SIMD4<Float>(0.0, skyWorldY, 0.0, 1.0)
         let ndcY = (abs(clip.w) > 1e-5) ? (clip.y / clip.w) : 0.0
 
-        // 1. Full-width radiant `air_input.png` spanning 100% of screen (`ndcX in [-1, +1]`)
-        encoder.setRenderPipelineState(screenSpaceAdditivePipeline)
-        let lineHalfH: Float = 0.022
+        // 1. Full-width vivid `air_input.png` spanning 100% of screen (`ndcX in [-1, +1]`)
+        // Uses standard alpha blend so its magenta-pink halo + crisp white core stays clearly visible over bright Light tracks
+        encoder.setRenderPipelineState(screenSpacePipeline)
+        let lineHalfH: Float = 0.020
         var lineVerts: [TrackVertex] = []
         appendScreenQuad(
             to: &lineVerts,
             minX: -1.0, maxX: 1.0,
             minY: ndcY - lineHalfH, maxY: ndcY + lineHalfH,
-            color: SIMD4<Float>(1.0, 0.90, 0.98, 0.82 * trackAlpha)
+            color: SIMD4<Float>(1.0, 0.92, 0.98, 0.94 * trackAlpha)
         )
         drawBatch(encoder: encoder, verts: lineVerts, texture: airInputTexture, sampler: clampSampler)
 
         // 2. Crisp right-aligned `img/skylabel.png` (`130 × 39`) sitting cleanly above the Sky Input line
         if let labelTex = skyLabelTexture {
             encoder.setRenderPipelineState(screenSpacePipeline)
-            let labelH: Float = 0.056
+            let labelH: Float = 0.052
             let labelW: Float = labelH * (130.0 / 39.0) / max(1.0, aspect)
-            let rightX: Float = 0.96
+            let rightX: Float = 0.965
             var labelVerts: [TrackVertex] = []
             appendScreenQuad(
                 to: &labelVerts,
                 minX: rightX - labelW, maxX: rightX,
-                minY: ndcY + 0.008, maxY: ndcY + 0.008 + labelH,
-                color: SIMD4<Float>(1.0, 1.0, 1.0, 0.92 * trackAlpha)
+                minY: ndcY + 0.006, maxY: ndcY + 0.006 + labelH,
+                color: SIMD4<Float>(1.0, 1.0, 1.0, 0.95 * trackAlpha)
             )
             drawBatch(encoder: encoder, verts: labelVerts, texture: labelTex, sampler: clampSampler)
         }
@@ -678,14 +681,31 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 if isHeld {
                     appendTexturedFlatQuad(
                         to: &holdHiVerts,
-                        minX: cx - 0.44, maxX: cx + 0.44, y: 0.016,
+                        minX: cx - 0.45, maxX: cx + 0.45, y: 0.016,
                         zNear: clippedNear, zFar: far,
                         color: SIMD4<Float>(1, 1, 1, alpha)
+                    )
+                    // Blazing white-cyan X-flare & star burst right at the critical line contact point (vulcanus.mp4 01:49-01:52)
+                    let holdPulse: Float = 0.88 + 0.14 * sin(timeSec * 38.0)
+                    let holdR: Float = 0.62 * holdPulse
+                    appendRotatedVerticalQuad(
+                        to: &arcSparkleAdditiveVerts,
+                        center: SIMD3<Float>(cx, 0.09, 0.03),
+                        halfSize: holdR,
+                        angleRad: sin(timeSec * 5.0) * 0.12,
+                        color: SIMD4<Float>(0.78, 0.95, 1.0, 0.96)
+                    )
+                    appendVerticalQuad(
+                        to: &arcCapAdditiveVerts,
+                        minX: cx - holdR * 0.72, maxX: cx + holdR * 0.72,
+                        minY: 0.09 - holdR * 0.52, maxY: 0.09 + holdR * 0.52,
+                        z: 0.028,
+                        color: SIMD4<Float>(0.62, 0.92, 1.0, 0.86)
                     )
                 } else {
                     appendTexturedFlatQuad(
                         to: &holdNormalVerts,
-                        minX: cx - 0.44, maxX: cx + 0.44, y: 0.016,
+                        minX: cx - 0.45, maxX: cx + 0.45, y: 0.016,
                         zNear: clippedNear, zFar: far,
                         color: SIMD4<Float>(1, 1, 1, alpha * 0.90)
                     )
@@ -738,16 +758,23 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                     let capW = TrackGeometry6K.arcWorldXY(affX: capPos.x, affY: capPos.y)
                     let isHeld = (trackState == .active)
 
-                    // Translucent vertical light curtain dropping from arc head down to track judgment line
+                    // Translucent vertical light curtain + crisp downward cursor triangle on critical line
                     if isHeld {
-                        let curtainHalfW: Float = 0.24
-                        let topCol = SIMD4<Float>(color.x, color.y, color.z, 0.42)
-                        let botCol = SIMD4<Float>(color.x, color.y, color.z, 0.14)
+                        let curtainHalfW: Float = 0.22
+                        let topCol = SIMD4<Float>(color.x, color.y, color.z, 0.36)
+                        let botCol = SIMD4<Float>(color.x, color.y, color.z, 0.12)
                         let c0 = TrackVertex(position: [capW.x - curtainHalfW, 0.015, 0.0], texCoord: [0, 1], color: botCol)
                         let c1 = TrackVertex(position: [capW.x + curtainHalfW, 0.015, 0.0], texCoord: [1, 1], color: botCol)
                         let c2 = TrackVertex(position: [capW.x - curtainHalfW, capW.y, 0.0], texCoord: [0, 0], color: topCol)
                         let c3 = TrackVertex(position: [capW.x + curtainHalfW, capW.y, 0.0], texCoord: [1, 0], color: topCol)
                         solidAuxVerts.append(contentsOf: [c0, c1, c2, c2, c1, c3])
+
+                        // Crisp downward-pointing colored cursor triangle right above the critical line (vulcanus.mp4 01:35/01:43)
+                        let triCol = SIMD4<Float>(min(1, color.x + 0.12), min(1, color.y + 0.12), min(1, color.z + 0.12), 0.94)
+                        let tTip = TrackVertex(position: [capW.x, 0.03, 0.025], texCoord: [0.5, 1], color: triCol)
+                        let tL = TrackVertex(position: [capW.x - 0.14, 0.24, 0.025], texCoord: [0, 0], color: triCol)
+                        let tR = TrackVertex(position: [capW.x + 0.14, 0.24, 0.025], texCoord: [1, 0], color: triCol)
+                        solidAuxVerts.append(contentsOf: [tTip, tL, tR])
                     }
 
                     // Faceted `arc_cap.png`
@@ -760,33 +787,54 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                         color: SIMD4<Float>(color.x, color.y, color.z, isHeld ? 0.95 : 0.78)
                     )
 
-                    // Blinding Additive White-Tinted Core Flare + Continuous `particle_arc.png` Sparkles when held
+                    // Blazing X-shaped lens flare (`particle_arc.png`) + imploding 5-particle `particle_arc.plist` vortex!
                     if isHeld {
-                        let pulse: Float = 0.90 + 0.12 * sin(timeSec * 36.0)
-                        let flareR: Float = 0.52 * pulse
+                        let pulse: Float = 0.92 + 0.14 * sin(timeSec * 40.0)
+                        let flareR: Float = 0.72 * pulse
+                        appendRotatedVerticalQuad(
+                            to: &arcSparkleAdditiveVerts,
+                            center: SIMD3<Float>(capW.x, capW.y, 0.036),
+                            halfSize: flareR,
+                            angleRad: sin(timeSec * 6.0) * 0.08,
+                            color: SIMD4<Float>(min(1, color.x + 0.55), min(1, color.y + 0.55), min(1, color.z + 0.55), 0.98)
+                        )
                         appendVerticalQuad(
                             to: &arcCapAdditiveVerts,
-                            minX: capW.x - flareR, maxX: capW.x + flareR,
-                            minY: capW.y - flareR, maxY: capW.y + flareR,
+                            minX: capW.x - 0.52 * pulse, maxX: capW.x + 0.52 * pulse,
+                            minY: capW.y - 0.52 * pulse, maxY: capW.y + 0.52 * pulse,
                             z: 0.032,
-                            color: SIMD4<Float>(min(1, color.x + 0.45), min(1, color.y + 0.45), min(1, color.z + 0.45), 0.95)
+                            color: SIMD4<Float>(min(1, color.x + 0.35), min(1, color.y + 0.35), min(1, color.z + 0.35), 0.85)
                         )
+                        // Authentic `particle_arc.plist`: 5 particles shrinking from large (188) to tight (23) while rotating rapidly
                         for pIdx in 0..<5 {
-                            let phase = (timeSec * 2.8 + Float(pIdx) * 0.20).truncatingRemainder(dividingBy: 1.0)
-                            let angle = Float(pIdx) * 1.256 + timeSec * 3.0
-                            let dist = 0.12 + phase * 0.48
-                            let sx = capW.x + cos(angle) * dist
-                            let sy = capW.y + sin(angle) * dist * 0.85
-                            let spR = 0.10 * (1.0 - phase * 0.65)
-                            appendVerticalQuad(
+                            let phase = (timeSec * 2.04 + Float(pIdx) * 0.20).truncatingRemainder(dividingBy: 1.0)
+                            let radius = (1.0 - phase) * 0.22
+                            let orbitAngle = Float(pIdx) * 1.2566 - timeSec * 4.5
+                            let px = capW.x + cos(orbitAngle) * radius
+                            let py = capW.y + sin(orbitAngle) * radius
+                            let size = (0.48 * (1.0 - phase) + 0.07)
+                            let spin = phase * 6.283 + Float(pIdx) * 0.7
+                            appendRotatedVerticalQuad(
                                 to: &arcSparkleAdditiveVerts,
-                                minX: sx - spR, maxX: sx + spR,
-                                minY: sy - spR, maxY: sy + spR,
-                                z: 0.038,
-                                color: SIMD4<Float>(1.0, 0.92, 1.0, (1.0 - phase) * 0.88)
+                                center: SIMD3<Float>(px, py, 0.040),
+                                halfSize: size,
+                                angleRad: spin,
+                                color: SIMD4<Float>(0.78 + 0.22 * color.x, 0.52 + 0.38 * color.y, 0.88 + 0.12 * color.z, 0.72 * (1.0 - phase * 0.45))
                             )
                         }
                     }
+                }
+
+                // Sleek Void Arc (Trace) Start Diamond Cap (vulcanus.mp4 01:30 / 01:56 / 02:50)
+                if arc.isVoid && zStart >= zMin && zStart <= zMax {
+                    let startW = TrackGeometry6K.arcWorldXY(affX: arc.startX, affY: arc.startY)
+                    let dR: Float = 0.095
+                    let dCol = SIMD4<Float>(0.68, 0.64, 0.78, 0.88)
+                    let dTop = TrackVertex(position: [startW.x, startW.y + dR, zStart], texCoord: [0.5, 0], color: dCol)
+                    let dBot = TrackVertex(position: [startW.x, startW.y - dR, zStart], texCoord: [0.5, 1], color: dCol)
+                    let dLeft = TrackVertex(position: [startW.x - dR * 0.85, startW.y, zStart], texCoord: [0, 0.5], color: dCol)
+                    let dRight = TrackVertex(position: [startW.x + dR * 0.85, startW.y, zStart], texCoord: [1, 0.5], color: dCol)
+                    solidAuxVerts.append(contentsOf: [dTop, dLeft, dRight, dBot, dRight, dLeft])
                 }
 
                 for s in 0..<segments {
@@ -905,9 +953,11 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         drawBatch(encoder: encoder, verts: arcTapSfxBoxVerts, texture: arcTapSfxBoxTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: arcCapSolidVerts, texture: arcCapTexture, sampler: clampSampler)
 
-        // Build Hit Explosion 4×4 Flipbooks, Ground Star Flares & 1.056:1 Judgment Word Badges
+        // Build Synchronized 4×4 Touch Shockwave Ring (`touch_effect.png`), Additive Crystal Shatter (`note_*.png`),
+        // Impact X-Flare (`particle_arc.png`) & Sleek Proportioned Judgment Badges (`hit_*.png`)
+        var touchRingVerts: [TrackVertex] = []
         var particleAdditiveVerts: [TrackVertex] = []
-        var groundFlareAdditiveVerts: [TrackVertex] = []
+        var impactXFlareAdditiveVerts: [TrackVertex] = []
         var pureBadgeVerts: [TrackVertex] = []
         var farBadgeVerts: [TrackVertex] = []
         var lostBadgeVerts: [TrackVertex] = []
@@ -919,49 +969,65 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             let wx = Float(fx.worldX)
             let wy = Float(fx.worldY)
 
-            if fx.grade != .lost {
+            if fx.grade != .lost && !fx.isContinuousTick {
+                // 1. Expanding Circular Shockwave Ring (`img/touch_effect.png`: 4×4 sheet, 14 active frames)
+                if p < 0.92 {
+                    let ringFrame = min(13, max(0, Int((p / 0.92) * 14.0)))
+                    let rCol = Float(ringFrame % 4)
+                    let rRow = Float(ringFrame / 4)
+                    let ringHalf: Float = (fx.isSkyHit ? 0.78 : 0.74) * (0.85 + p * 0.25)
+                    let ringColor = (fx.grade == .far)
+                        ? SIMD4<Float>(1.0, 0.82, 0.45, fade * 0.90)
+                        : SIMD4<Float>(0.88, 0.82, 0.98, fade * 0.92)
+                    appendVerticalQuadUV(
+                        to: &touchRingVerts,
+                        minX: wx - ringHalf, maxX: wx + ringHalf,
+                        minY: wy - ringHalf, maxY: wy + ringHalf,
+                        z: 0.042,
+                        u0: rCol * 0.25, v0: (rRow + 1) * 0.25, u1: (rCol + 1) * 0.25, v1: rRow * 0.25,
+                        color: ringColor
+                    )
+                }
+
+                // 2. Radiant 4×4 Additive Crystal Shatter (`particle/note_light/conflict/colorless.png`)
                 let frameIdx = min(15, max(0, Int(p * 16.0)))
                 let col = Float(frameIdx % 4)
                 let row = Float(frameIdx / 4)
-                let u0 = col * 0.25
-                let u1 = u0 + 0.25
-                let v0 = row * 0.25
-                let v1 = v0 + 0.25
-                let burstHalf: Float = fx.grade == .shinyPure ? 0.88 : 0.74
+                let burstHalf: Float = fx.grade == .shinyPure ? 0.96 : 0.82
                 let tint: SIMD4<Float> = (fx.grade == .far)
                     ? SIMD4<Float>(1.0, 0.78, 0.32, fade * 0.95)
-                    : SIMD4<Float>(1.0, 1.0, 1.0, fade * 0.98)
+                    : SIMD4<Float>(1.0, 0.94, 1.0, fade * 0.98)
                 appendVerticalQuadUV(
                     to: &particleAdditiveVerts,
                     minX: wx - burstHalf, maxX: wx + burstHalf,
                     minY: wy - burstHalf, maxY: wy + burstHalf,
-                    z: 0.045,
-                    u0: u0, v0: v0, u1: u1, v1: v1,
+                    z: 0.048,
+                    u0: col * 0.25, v0: (row + 1) * 0.25, u1: (col + 1) * 0.25, v1: row * 0.25,
                     color: tint
                 )
 
-                // Extra radiant star flare burst at hit impact (`burst_mini.png`)
-                if p < 0.55 {
-                    let flareFade = (1.0 - p / 0.55)
-                    let flareHalf: Float = 0.55 + p * 0.45
+                // 3. Sharp Impact X-Flare (`particle_arc.png`) & Horizontal Line Flash during first 135ms
+                if p < 0.48 {
+                    let flareFade = 1.0 - (p / 0.48)
+                    let flareR: Float = 0.58 + p * 0.42
                     let flareTint = fx.isSkyHit
-                        ? SIMD4<Float>(0.96, 0.72, 1.0, flareFade * 0.92)
-                        : SIMD4<Float>(0.72, 0.94, 1.0, flareFade * 0.95)
-                    appendVerticalQuad(
-                        to: &groundFlareAdditiveVerts,
-                        minX: wx - flareHalf, maxX: wx + flareHalf,
-                        minY: wy - flareHalf * 0.75, maxY: wy + flareHalf * 0.75,
-                        z: 0.05,
+                        ? SIMD4<Float>(0.96, 0.78, 1.0, flareFade * 0.96)
+                        : SIMD4<Float>(0.85, 0.92, 1.0, flareFade * 0.96)
+                    appendRotatedVerticalQuad(
+                        to: &impactXFlareAdditiveVerts,
+                        center: SIMD3<Float>(wx, wy, 0.052),
+                        halfSize: flareR,
+                        angleRad: 0.0,
                         color: flareTint
                     )
                 }
             }
 
-            // Authentic `114×108` (~1.056:1) Judgment Word Sprite (`◆ PURE ◆`, `FAR`, `LOST`)
-            let floatY = wy + 0.34 + p * 0.20
-            let badgeW: Float = 0.44
-            let badgeH: Float = 0.42
-            let badgeAlpha = min(1.0, fade * 1.35)
+            // Sleek Proportioned Judgment Word Sprite (`◆ PURE ◆`, `FAR`, `LOST`) matching vulcanus.mp4
+            let floatY = wy + (fx.isSkyHit ? 0.32 : 0.28) + p * 0.22
+            let badgeW: Float = 0.34
+            let badgeH: Float = 0.32
+            let badgeAlpha = min(1.0, fade * 1.45)
             switch fx.grade {
             case .shinyPure, .pure:
                 appendVerticalQuad(
@@ -990,12 +1056,19 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Draw Additive Glow VFX Pass (`sourceAlpha + one` -> radiant white-hot cores & crystal flares!)
+        // Draw Expanding Circular Shockwave Rings (`touch_effect.png`) in crisp standard Alpha
+        if let ringTex = touchEffectSheetTexture, !touchRingVerts.isEmpty {
+            encoder.setRenderPipelineState(texturedPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            drawBatch(encoder: encoder, verts: touchRingVerts, texture: ringTex, sampler: clampSampler)
+        }
+
+        // Draw Additive Glow VFX Pass (`sourceAlpha + one` -> blazing X-flares, imploding arc vortex & crystal shatter!)
         encoder.setRenderPipelineState(additiveTexturedPipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         drawBatch(encoder: encoder, verts: arcCapAdditiveVerts, texture: burstFlareTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: arcSparkleAdditiveVerts, texture: arcHoldParticleTexture, sampler: clampSampler)
-        drawBatch(encoder: encoder, verts: groundFlareAdditiveVerts, texture: burstFlareTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: impactXFlareAdditiveVerts, texture: arcHoldParticleTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: particleAdditiveVerts, texture: hitParticleSheetTexture, sampler: clampSampler)
 
         // Draw Crisp Judgment Word Badges & Optional Debris Overlay in Standard Alpha Mode
@@ -1108,6 +1181,30 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         let p1 = TrackVertex(position: [maxX, minY, z], texCoord: [u1, v0], color: color)
         let p2 = TrackVertex(position: [minX, maxY, z], texCoord: [u0, v1], color: color)
         let p3 = TrackVertex(position: [maxX, maxY, z], texCoord: [u1, v1], color: color)
+        verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+    }
+
+    private func appendRotatedVerticalQuad(
+        to verts: inout [TrackVertex],
+        center: SIMD3<Float>,
+        halfSize: Float,
+        angleRad: Float,
+        color: SIMD4<Float>
+    ) {
+        let c = cos(angleRad)
+        let s = sin(angleRad)
+        let dx0 = (-halfSize * c + halfSize * s)
+        let dy0 = (-halfSize * s - halfSize * c)
+        let dx1 = ( halfSize * c + halfSize * s)
+        let dy1 = ( halfSize * s - halfSize * c)
+        let dx2 = (-halfSize * c - halfSize * s)
+        let dy2 = (-halfSize * s + halfSize * c)
+        let dx3 = ( halfSize * c - halfSize * s)
+        let dy3 = ( halfSize * s + halfSize * c)
+        let p0 = TrackVertex(position: [center.x + dx0, center.y + dy0, center.z], texCoord: [0, 1], color: color)
+        let p1 = TrackVertex(position: [center.x + dx1, center.y + dy1, center.z], texCoord: [1, 1], color: color)
+        let p2 = TrackVertex(position: [center.x + dx2, center.y + dy2, center.z], texCoord: [0, 0], color: color)
+        let p3 = TrackVertex(position: [center.x + dx3, center.y + dy3, center.z], texCoord: [1, 0], color: color)
         verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
     }
 

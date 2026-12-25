@@ -274,5 +274,7 @@ final class ChartCoreTests: XCTestCase {
         )
         XCTAssertEqual(r4.arcVisualStates[0], .active)
         XCTAssertEqual(r4.arcVisualStates[1], .redConflict)
+        // Authentic Arcaea audio parity: continuous Arc ticks must NOT emit click/arcTick sound triggers
+        XCTAssertFalse(r4.soundTriggers.contains(.arcTick))
     }
 }

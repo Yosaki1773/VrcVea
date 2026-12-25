@@ -71,14 +71,25 @@ public struct ResolvedGameplaySkin: Equatable, Sendable {
     public let heightIndicatorURL: URL?
 
     public let hitParticleSheetURL: URL?
+    public let touchEffectSheetURL: URL?
     public let arcHoldParticleURL: URL?
     public let burstFlareURL: URL?
     public let hitPureBadgeURL: URL?
     public let hitFarBadgeURL: URL?
     public let hitLostBadgeURL: URL?
 
+    public let pmDotURL: URL?
+    public let frDotURL: URL?
+    public let clearPureBannerURL: URL?
+    public let clearFullBannerURL: URL?
+    public let clearNormalBannerURL: URL?
+    public let gradeDiamondBackURL: URL?
+
     public let tapAudioURL: URL?
     public let arcAudioURL: URL?
+    public let trackPureAudioURL: URL?
+    public let trackClearAudioURL: URL?
+    public let gradeAppearAudioURL: URL?
 }
 
 public struct SkinPackStatusSummary: Equatable, Sendable {
@@ -241,14 +252,39 @@ public final class AssetSkinManager: ObservableObject {
             skyLabelURL: assetURL("img/skylabel.png"),
             heightIndicatorURL: assetURL("img/height_indicator.png"),
             hitParticleSheetURL: assetURL(particleName) ?? assetURL("particle/note_light.png"),
+            touchEffectSheetURL: assetURL("img/touch_effect.png"),
             arcHoldParticleURL: assetURL("particle/particle_arc.png"),
-            burstFlareURL: assetURL("img/burst_mini.png") ?? assetURL("img/touch_effect.png"),
+            burstFlareURL: assetURL("img/burst_mini.png") ?? assetURL("img/burst.png"),
             hitPureBadgeURL: assetURL("img/hit_pure.png"),
             hitFarBadgeURL: assetURL("img/hit_far.png"),
             hitLostBadgeURL: assetURL("img/hit_lost.png"),
+            pmDotURL: assetURL("img/dot_pm.png"),
+            frDotURL: assetURL("img/dot_fr.png"),
+            clearPureBannerURL: assetURL("img/clear_pure.png"),
+            clearFullBannerURL: assetURL("img/clear_full.png"),
+            clearNormalBannerURL: assetURL("img/clear_normal.png"),
+            gradeDiamondBackURL: side.isDarkTrackStyle
+                ? (assetURL("img/grade_diamond_back.png") ?? assetURL("img/grade_diamond_back_light.png"))
+                : (assetURL("img/grade_diamond_back_light.png") ?? assetURL("img/grade_diamond_back.png")),
             tapAudioURL: assetURL("audio/tap.wav"),
-            arcAudioURL: assetURL("audio/arc.wav")
+            arcAudioURL: assetURL("audio/arc.wav"),
+            trackPureAudioURL: assetURL("audio/track_pure.wav"),
+            trackClearAudioURL: assetURL("audio/track_clear.wav"),
+            gradeAppearAudioURL: assetURL("audio/grade_appear.wav")
         )
+    }
+
+    /// Resolves authentic `img/grade/*.png` (`explus`, `ex`, `aa`, `a`, `b`, `c`, `d`) for a given 10M score.
+    public func resolveGradeImageURL(forScore score: Int) -> URL? {
+        let name: String
+        if score >= 9_900_000 { name = "explus" }
+        else if score >= 9_800_000 { name = "ex" }
+        else if score >= 9_500_000 { name = "aa" }
+        else if score >= 9_200_000 { name = "a" }
+        else if score >= 8_900_000 { name = "b" }
+        else if score >= 8_600_000 { name = "c" }
+        else { name = "d" }
+        return assetURL("img/grade/\(name).png")
     }
 
     /// Returns the union of all background names (file stems without extension) present in `img/bg/1080/` and `img/bg/`
