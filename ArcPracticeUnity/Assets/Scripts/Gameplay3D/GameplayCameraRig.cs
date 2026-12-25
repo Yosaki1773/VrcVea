@@ -24,6 +24,10 @@ namespace ArcPractice.Gameplay3D
 
         public float CurrentTilt { get; private set; }
         public float EnwidenRatio { get; private set; }
+        /// <summary>Exact Arc-mobile (0x10073d0fc) hitbox Z-scale factor: max(1, camera.z / baseCamZ), or 2 when camera.z &lt; 0.</summary>
+        public float CameraHitboxScale { get; private set; } = 1f;
+        /// <summary>Exact Arc-mobile (0x100739c28) sky height multiplier: 1.0 (4K) .. 1.5 (6K enwidenCamera).</summary>
+        public float SkyHeightScale => 1f + 0.5f * EnwidenRatio;
 
         public Vector2 OutputResolution
         {
@@ -158,11 +162,19 @@ namespace ArcPractice.Gameplay3D
                 Camera.transform.position = pos;
                 Camera.transform.rotation = Quaternion.Euler(0f, 0f, euler.z) * Quaternion.Euler(euler.x, euler.y, 0f);
             }
+
+            float camZ = Camera.transform.position.z;
+            CameraHitboxScale = camZ < 0f ? 2f : Mathf.Max(1f, camZ / Mathf.Max(0.1f, baseZ));
         }
 
         /// <summary>
-        /// Unprojects a screen pixel position into a TouchContactSample in Affdata.Core 1/100 world units.
-        /// Intersects y = 0 for ground lanes (0..5) and z = 0 for sky input coordinates.
+        /// Unprojects a screen pixel position into a TouchContactSample in Affdata.Core 1/100 world units,
+        /// matching Arc-mobile's ray-plane intersection &amp; lane mapping (0x10073bd54):
+        /// - Sky coordinates intersect z = 0.
+        /// - Ground lanes intersect y = 0 only within z in (-5.0, +5.0) (or z &gt; -10.0 when camera Z &gt; 9.0 or &lt; 0),
+        ///   so tapping sky notes (y = 5.5 -> hitY.z ≈ -14.1) never falsely hits ground lanes.
+        /// - Outer lanes (1/4 in 4K, 0/5 in 6K) extend outward past the track border.
+        /// - During 6K enwidenCamera (SkyHeightScale &gt; 1), checks ±(scale - 1) * 4.25 * 0.5 for a secondary border lane.
         /// </summary>
         public TouchContactSample UnprojectScreenPoint(
             int touchId,
@@ -186,25 +198,52 @@ namespace ArcPractice.Gameplay3D
             }
 
             int? resolvedLane = null;
+            int? secondaryLane = null;
             if (Mathf.Abs(ray.direction.y) > 1e-5f)
             {
                 float tY = -ray.origin.y / ray.direction.y;
                 if (tY > 0f)
                 {
                     Vector3 hitY = ray.origin + ray.direction * tY;
-                    float rawLane = 2.5f - (hitY.x / ArcCoordinates.LaneWidth);
-                    int candidate = Mathf.FloorToInt(rawLane + 0.5f);
-                    if (hitY.z >= -28f && hitY.z <= 12f)
+                    float camZ = Camera.transform.position.z;
+                    bool expandedGroundZ = camZ > 9.01f || camZ < 0f;
+                    bool validGroundZ = expandedGroundZ
+                        ? (hitY.z > -10.0f)
+                        : (hitY.z > -5.0f && hitY.z < 5.0f);
+
+                    if (validGroundZ)
                     {
-                        if (isSixKeyActive && candidate >= 0 && candidate <= 5)
-                            resolvedLane = candidate;
-                        else if (!isSixKeyActive && candidate >= 1 && candidate <= 4)
-                            resolvedLane = candidate;
+                        resolvedLane = ResolveLaneFromGroundX(hitY.x, isSixKeyActive);
+
+                        float skyScale = SkyHeightScale;
+                        if (skyScale > 1.001f)
+                        {
+                            float halfExtra = (skyScale - 1f) * ArcCoordinates.LaneWidth * 0.5f;
+                            int laneA = ResolveLaneFromGroundX(hitY.x + halfExtra, isSixKeyActive);
+                            int laneB = ResolveLaneFromGroundX(hitY.x - halfExtra, isSixKeyActive);
+                            if (laneA != resolvedLane.Value)
+                                secondaryLane = laneA;
+                            else if (laneB != resolvedLane.Value)
+                                secondaryLane = laneB;
+                        }
                     }
                 }
             }
 
-            return new TouchContactSample(touchId, resolvedLane, skyX, skyY, isNewTouchDown);
+            return new TouchContactSample(touchId, resolvedLane, skyX, skyY, isNewTouchDown, secondaryLane);
+        }
+
+        private static int ResolveLaneFromGroundX(float worldX, bool isSixKeyActive)
+        {
+            // Unity +X is left (Lane 1 = +6.375, Lane 2 = +2.125, Lane 3 = -2.125, Lane 4 = -6.375)
+            // Outer lanes extend past the track edges just like Arc-mobile 0x10073beb0..0x10073bf14.
+            const float w = ArcCoordinates.LaneWidth; // 4.25
+            if (isSixKeyActive && worldX > 2f * w) return 0;
+            if (worldX > w) return 1;
+            if (worldX > 0f) return 2;
+            if (worldX >= -w) return 3;
+            if (isSixKeyActive && worldX < -2f * w) return 5;
+            return 4;
         }
     }
 }

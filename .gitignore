@@ -18,6 +18,7 @@ __pycache__/
 # Xcode & SwiftPM generated artifacts
 ArcPractice/ArcPractice.xcodeproj/
 ArcPractice/build/
+ArcIOSPlugin/build/
 .build/
 .swiftpm/
 DerivedData/

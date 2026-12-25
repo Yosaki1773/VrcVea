@@ -1,0 +1,45 @@
+name: Build iOS Practice Probe Dylib
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "ArcIOSPlugin/**"
+      - ".github/workflows/ios-ipa-practice-probe.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dylib:
+    name: Build ARM64 ArcPracticePlugin.dylib
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode toolchain
+        run: |
+          xcode-select -p
+          xcrun --sdk iphoneos clang++ --version
+
+      - name: Compile ARM64 iOS dylib
+        run: |
+          chmod +x ArcIOSPlugin/build_dylib.sh
+          ArcIOSPlugin/build_dylib.sh ArcIOSPlugin/build
+
+      - name: Smoke-test injector validation against built dylib
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'ArcIOSPlugin'); import inject_ipa; inject_ipa.validate_dylib(open('ArcIOSPlugin/build/ArcPracticePlugin.dylib','rb').read()); print('dylib validation OK')"
+
+      - name: Upload ArcPracticePlugin.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcPracticePlugin-arm64-dylib
+          path: |
+            ArcIOSPlugin/build/ArcPracticePlugin.dylib
+            ArcIOSPlugin/build/ArcPracticePlugin.dylib.sha256
+          retention-days: 14

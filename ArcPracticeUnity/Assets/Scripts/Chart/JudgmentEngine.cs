@@ -29,8 +29,10 @@ namespace ArcPractice.Chart
     public readonly struct TouchContactSample
     {
         public int TouchId { get; }
-        /// <summary>Projected ground lane (0..5) if touch ray intersects near the ground track.</summary>
+        /// <summary>Projected primary ground lane (0..5) if touch ray intersects the ground judgment region.</summary>
         public int? GroundLane { get; }
+        /// <summary>Optional secondary ground lane during 6K enwidenCamera edge forgiveness (matching Arc-mobile 0x10073bd54).</summary>
+        public int? SecondaryGroundLane { get; }
         /// <summary>Projected world X at the judgment plane (z = 0) in Affdata.Core 1/100 scale.</summary>
         public double SkyWorldX { get; }
         /// <summary>Projected world Y at the judgment plane (z = 0) in Affdata.Core 1/100 scale.</summary>
@@ -43,14 +45,20 @@ namespace ArcPractice.Chart
             int? groundLane,
             double skyWorldX,
             double skyWorldY,
-            bool isNewTouchDown)
+            bool isNewTouchDown,
+            int? secondaryGroundLane = null)
         {
             TouchId = touchId;
             GroundLane = groundLane;
+            SecondaryGroundLane = secondaryGroundLane;
             SkyWorldX = skyWorldX;
             SkyWorldY = skyWorldY;
             IsNewTouchDown = isNewTouchDown;
         }
+
+        public bool MatchesGroundLane(int lane)
+            => (GroundLane.HasValue && GroundLane.Value == lane)
+               || (SecondaryGroundLane.HasValue && SecondaryGroundLane.Value == lane);
     }
 
     public readonly struct HitEffectEvent
@@ -217,24 +225,206 @@ namespace ArcPractice.Chart
     }
 
     /// <summary>
-    /// Multi-touch and AutoPlay judgment engine unified with Affdata.Core's 1/100 world coordinates:
-    /// - Real wall-clock windows (±25ms Shiny Pure, ±50ms Pure, ±100ms Far, >100ms Lost)
-    /// - Continuous Hold/Arc ticks are strictly silent (never emit tap/arc click audio)
-    /// - Ground Tap + Sky ArcTap arbitration, multi-finger color locking, Red-Arc collision, 105ms grace window
+    /// Multi-touch and AutoPlay judgment engine modeled directly after original Arcaea (Arc-mobile):
+    /// - All timing windows, long-note tick evaluation, and red-arc timers operate in chart-time ms
+    ///   (matching original GameModel &amp; Arcaea-practice-main across all playback speeds 0.25x..2.00x).
+    /// - Tap/ArcTap timing windows (GameModel 0x10073c390 &amp; 0x10073b790):
+    ///   ±25ms Shiny Pure, ±50ms Pure, ±100ms Far, -120..-101ms Early Lost (silent consume), &gt;+100ms overdue Lost.
+    /// - Spatial hitboxes (GameModel 0x10073d0fc &amp; 0x10073b0ac) in 1/100 world units:
+    ///   Arc: ±1.90 X, ±2.50 Y with touch Y clamped to [1.00, 5.50 * skyHeightScale];
+    ///   ArcTap: ±3.02 X, [-3.10, +2.50] Y without Y clamping; both scaled by cameraHitboxScale.
+    /// - Hold/Arc tick windows (0x10073c580 &amp; 0x10073c670):
+    ///   Held hit lookahead +0.5 * interval; unheld miss grace min(2 * interval, 500ms) (head tick min(0.5 * interval, 500ms)).
+    /// - LogicColor state machine (0x1007a8840 / 0x1007a88b4 / 0x1007a8ad4 / 0x1000d4644 / 0x10073a958):
+    ///   Per-color finger lock, global usedTouchIds, gray arc (color 3) exempt, mid-arc lift lockout min(4*interval, 1000ms),
+    ///   chain-end lockout reset, and 500ms cross-arc unlock when different-color arcs pass within 2.00 world units.
     /// </summary>
     public sealed class JudgmentEngine
     {
         public const double ShinyPureWindowMs = 25.0;
         public const double PureWindowMs = 50.0;
         public const double FarWindowMs = 100.0;
-        public const double HoldArcGraceRealMs = 105.0;
+        public const double LostWindowMs = 120.0;
+        public const double HoldEarlyActivateWindowMs = 100.0;
+        public const double ArcTouchBeganEarlyWindowMs = 120.0;
+        public const double LongNoteMaxMissGraceMs = 500.0;
+        public const double ColorRedMaxDurationMs = 1000.0;
+        public const double CrossArcUnlockDistanceWorld = 2.00;
+        public const double CrossArcUnlockDurationMs = 500.0;
         public const double HitEffectLifetimeRealMs = 340.0;
 
-        // Spatial hit tolerances in Affdata.Core 1/100 world units (LaneWidth = 4.25, ArcY0 = 1.0, ArcY1 = 5.5)
-        public const double ArcTapToleranceWorldX = 3.30;
-        public const double ArcTapToleranceWorldY = 2.50;
-        public const double ArcTrackToleranceWorldX = 3.75;
-        public const double ArcTrackToleranceWorldY = 2.80;
+        // Exact Arc-mobile (0x10073d0fc) spatial hit tolerances in Affdata.Core 1/100 world units
+        // (LaneWidth = 4.25, ArcY0 = 1.00, ArcY1 = 5.50)
+        public const double ArcTapToleranceWorldX = 3.02;      // (90 + 212) / 100
+        public const double ArcTapToleranceWorldYUp = 2.50;    // 250 / 100
+        public const double ArcTapToleranceWorldYDown = 3.10;  // (250 + 60) / 100
+        public const double ArcTrackToleranceWorldX = 1.90;    // (90 + 100) / 100
+        public const double ArcTrackToleranceWorldY = 2.50;    // 250 / 100
+        public const double ArcSkyClampMinY = 1.00;            // 100 / 100
+        public const double ArcSkyClampMaxY = 5.50;            // 550 / 100
+
+        private sealed class LogicColorState
+        {
+            public readonly int ColorId;
+            public double LastTickIntervalMs = 250.0;
+            public bool ColorLockSuspended;
+            public double ColorLockSuspendStartMs = double.NaN;
+            public bool TouchedCorrectlyThisFrame;
+            public bool HasEverLocked;
+            public int LockedTouchId = -1;
+            public double ReleaseLockoutStartMs = double.NaN;
+            public bool IsRed;
+            public double RedStartTimeMs = double.NaN;
+            public double RedRemainingMs = -1.0;
+
+            public LogicColorState(int colorId)
+            {
+                ColorId = colorId;
+            }
+
+            public void Reset()
+            {
+                LastTickIntervalMs = 250.0;
+                ColorLockSuspended = false;
+                ColorLockSuspendStartMs = double.NaN;
+                TouchedCorrectlyThisFrame = false;
+                HasEverLocked = false;
+                LockedTouchId = -1;
+                ReleaseLockoutStartMs = double.NaN;
+                IsRed = false;
+                RedStartTimeMs = double.NaN;
+                RedRemainingMs = -1.0;
+            }
+
+            /// <summary>Exact port of LogicColor::updateFrame (0x1007a8840).</summary>
+            public void BeginFrame(double chartTimeMs)
+            {
+                TouchedCorrectlyThisFrame = false;
+                if (!double.IsNaN(ColorLockSuspendStartMs) && ColorLockSuspendStartMs + CrossArcUnlockDurationMs < chartTimeMs)
+                {
+                    ColorLockSuspended = false;
+                    ColorLockSuspendStartMs = double.NaN;
+                }
+
+                if (IsRed && !double.IsNaN(RedStartTimeMs))
+                {
+                    double dur = Math.Min(4.0 * LastTickIntervalMs, ColorRedMaxDurationMs);
+                    double elapsed = Math.Max(0.0, chartTimeMs - RedStartTimeMs);
+                    double rem = dur - elapsed;
+                    if (rem >= 0.0)
+                    {
+                        RedRemainingMs = rem;
+                    }
+                    else
+                    {
+                        RedRemainingMs = -1.0;
+                        IsRed = false;
+                        RedStartTimeMs = double.NaN;
+                    }
+                }
+                else
+                {
+                    RedRemainingMs = -1.0;
+                }
+            }
+
+            /// <summary>Exact port of LogicColor::releaseTouch (0x1007a8ad4).</summary>
+            public void ReleaseTouch(int touchId, double chartTimeMs, HashSet<int> usedTouchIds, bool fromCrossUnlock)
+            {
+                if (LockedTouchId != touchId) return;
+                LockedTouchId = -1;
+                usedTouchIds.Remove(touchId);
+
+                if (fromCrossUnlock || ColorLockSuspended)
+                {
+                    IsRed = false;
+                    RedStartTimeMs = double.NaN;
+                    RedRemainingMs = -1.0;
+                    ReleaseLockoutStartMs = double.NaN;
+                }
+                else if (HasEverLocked)
+                {
+                    ReleaseLockoutStartMs = chartTimeMs;
+                }
+            }
+
+            /// <summary>Exact port of LogicArcNote chain-end color reset (0x1000d4728).</summary>
+            public void OnArcChainEnded()
+            {
+                HasEverLocked = false;
+                ReleaseLockoutStartMs = double.NaN;
+                IsRed = false;
+                RedStartTimeMs = double.NaN;
+                RedRemainingMs = -1.0;
+            }
+
+            /// <summary>Exact port of LogicColor::tryLockTouch (0x1007a88b4).</summary>
+            public bool TryLockTouch(int touchId, double chartTimeMs, double arcIntervalMs, HashSet<int> usedTouchIds)
+            {
+                LastTickIntervalMs = Math.Max(1.0, arcIntervalMs);
+
+                // 1. Mid-arc lift lockout cooldown: min(4 * interval, 1000ms)
+                if (!double.IsNaN(ReleaseLockoutStartMs))
+                {
+                    double lockoutDur = Math.Min(4.0 * LastTickIntervalMs, ColorRedMaxDurationMs);
+                    if (chartTimeMs - ReleaseLockoutStartMs < lockoutDur)
+                    {
+                        MarkRedConflict(chartTimeMs);
+                        return false;
+                    }
+                    ReleaseLockoutStartMs = double.NaN;
+                }
+
+                // 2. Gray / Colorless arc (color == 3) never locks or turns red
+                if (ColorId == 3)
+                    return true;
+
+                // 3. Same locked finger, or cross-arc unlock active
+                if (LockedTouchId == touchId || ColorLockSuspended)
+                {
+                    TouchedCorrectlyThisFrame = true;
+                    IsRed = false;
+                    RedStartTimeMs = double.NaN;
+                    RedRemainingMs = -1.0;
+                    return true;
+                }
+
+                // 4. Already locked to a different active finger
+                if (LockedTouchId != -1)
+                {
+                    MarkRedConflict(chartTimeMs);
+                    return false;
+                }
+
+                // 5. Color is free, but this finger is already locked to another color
+                if (usedTouchIds.Contains(touchId))
+                {
+                    MarkRedConflict(chartTimeMs);
+                    return false;
+                }
+
+                // 6. Both free -> acquire lock
+                TouchedCorrectlyThisFrame = true;
+                HasEverLocked = true;
+                LockedTouchId = touchId;
+                usedTouchIds.Add(touchId);
+                IsRed = false;
+                RedStartTimeMs = double.NaN;
+                RedRemainingMs = -1.0;
+                return true;
+            }
+
+            private void MarkRedConflict(double chartTimeMs)
+            {
+                if (TouchedCorrectlyThisFrame) return;
+                IsRed = true;
+                if (RedRemainingMs < 0.0 || double.IsNaN(RedStartTimeMs))
+                {
+                    RedStartTimeMs = chartTimeMs;
+                    RedRemainingMs = Math.Min(4.0 * LastTickIntervalMs, ColorRedMaxDurationMs);
+                }
+            }
+        }
 
         private readonly struct IndexedTap
         {
@@ -273,13 +463,15 @@ namespace ArcPractice.Chart
             public readonly int GlobalIndex;
             public readonly HoldNote Note;
             public readonly double WorldX;
+            public readonly double JudgeIntervalMs;
             public readonly int[] TicksMs;
 
-            public IndexedHold(int globalIndex, HoldNote note, double worldX, int[] ticksMs)
+            public IndexedHold(int globalIndex, HoldNote note, double worldX, double judgeIntervalMs, int[] ticksMs)
             {
                 GlobalIndex = globalIndex;
                 Note = note;
                 WorldX = worldX;
+                JudgeIntervalMs = judgeIntervalMs;
                 TicksMs = ticksMs;
             }
         }
@@ -289,13 +481,26 @@ namespace ArcPractice.Chart
             public readonly int GlobalIndex;
             public readonly ArcNote Note;
             public readonly bool EffectiveIsVoid;
+            public readonly bool RenderHead;
+            public readonly bool HasSolidSuccessor;
+            public readonly double JudgeIntervalMs;
             public readonly int[] TicksMs;
 
-            public IndexedArc(int globalIndex, ArcNote note, bool effectiveIsVoid, int[] ticksMs)
+            public IndexedArc(
+                int globalIndex,
+                ArcNote note,
+                bool effectiveIsVoid,
+                bool renderHead,
+                bool hasSolidSuccessor,
+                double judgeIntervalMs,
+                int[] ticksMs)
             {
                 GlobalIndex = globalIndex;
                 Note = note;
                 EffectiveIsVoid = effectiveIsVoid;
+                RenderHead = renderHead;
+                HasSolidSuccessor = hasSolidSuccessor;
+                JudgeIntervalMs = judgeIntervalMs;
                 TicksMs = ticksMs;
             }
         }
@@ -324,18 +529,20 @@ namespace ArcPractice.Chart
 
         private readonly HashSet<int> _consumedTaps = new HashSet<int>();
         private readonly HashSet<long> _consumedArcTaps = new HashSet<long>();
+        private readonly HashSet<int> _holdActivated = new HashSet<int>();
         private readonly HashSet<int> _holdAudioPlayed = new HashSet<int>();
         private readonly HashSet<int> _arcAudioPlayed = new HashSet<int>();
+        private readonly HashSet<int> _arcChainEnded = new HashSet<int>();
         private readonly HashSet<int> _instantArcContacted = new HashSet<int>();
         private readonly Dictionary<int, int> _holdNextTickIndex = new Dictionary<int, int>();
-        private readonly Dictionary<int, double> _holdLastHeldRealSec = new Dictionary<int, double>();
         private readonly Dictionary<int, bool> _holdActive = new Dictionary<int, bool>();
 
         private readonly Dictionary<int, int> _arcNextTickIndex = new Dictionary<int, int>();
-        private readonly Dictionary<int, double> _arcLastHeldRealSec = new Dictionary<int, double>();
-        private readonly Dictionary<int, double> _arcRedConflictUntilRealSec = new Dictionary<int, double>();
         private readonly Dictionary<int, ArcTrackingVisualState> _arcVisualState = new Dictionary<int, ArcTrackingVisualState>();
-        private readonly Dictionary<int, int> _fingerColorLock = new Dictionary<int, int>();
+
+        private readonly Dictionary<int, LogicColorState> _colorStates = new Dictionary<int, LogicColorState>();
+        private readonly HashSet<int> _usedArcTouchIds = new HashSet<int>();
+        private readonly HashSet<int> _previousActiveTouchIds = new HashSet<int>();
 
         private readonly List<ActiveEffectRecord> _activeEffects = new List<ActiveEffectRecord>();
         private double _previousChartTimeMs = double.NegativeInfinity;
@@ -371,41 +578,58 @@ namespace ArcPractice.Chart
                 for (int i = 0; i < group.Holds.Count; i++)
                 {
                     var h = group.Holds[i];
-                    int[] ticks = GenerateLongNoteTicks(h.StartTimeMs, h.EndTimeMs, group.Id, engine, density, firstIndex: 1, isArc: false);
-                    _holds.Add(new IndexedHold(holdIdx++, h, ChartWorldCoordinates.LaneToWorldX(h.Lane), ticks));
+                    double interval = ComputeJudgeIntervalMs(h.StartTimeMs, group.Id, engine, density);
+                    int[] ticks = GenerateLongNoteTicks(h.StartTimeMs, h.EndTimeMs, interval, firstIndex: 1, isArc: false);
+                    _holds.Add(new IndexedHold(holdIdx++, h, ChartWorldCoordinates.LaneToWorldX(h.Lane), interval, ticks));
                     totalObjects += ticks.Length;
                 }
 
-                // Collect raw arcs for this judgable group first to evaluate connected heads (matching ArcArcManager)
+                // Collect raw arcs for this judgable group to evaluate connected heads & tails (matching LogicArcNote)
                 var groupArcs = group.Arcs;
                 for (int i = 0; i < groupArcs.Count; i++)
                 {
                     var a = groupArcs[i];
                     bool effectiveIsVoid = a.IsVoid || a.ArcTaps.Count > 0;
                     bool renderHead = true;
+                    bool hasSolidSuccessor = false;
+
                     if (!effectiveIsVoid)
                     {
                         for (int j = 0; j < groupArcs.Count; j++)
                         {
                             if (i == j) continue;
-                            var prev = groupArcs[j];
-                            bool prevVoid = prev.IsVoid || prev.ArcTaps.Count > 0;
-                            if (prevVoid) continue;
-                            if (Math.Abs((long)prev.EndTimeMs - a.StartTimeMs) <= 9
-                                && Math.Abs(prev.EndX - a.StartX) < 0.1
-                                && Math.Abs(prev.EndY - a.StartY) < 0.00001)
+                            var other = groupArcs[j];
+                            bool otherVoid = other.IsVoid || other.ArcTaps.Count > 0;
+                            if (otherVoid) continue;
+
+                            if (renderHead
+                                && Math.Abs((long)other.EndTimeMs - a.StartTimeMs) <= 9
+                                && Math.Abs(other.EndX - a.StartX) < 0.1
+                                && Math.Abs(other.EndY - a.StartY) < 0.00001)
                             {
                                 renderHead = false;
-                                break;
+                            }
+
+                            if (!hasSolidSuccessor
+                                && other.Color == a.Color
+                                && Math.Abs((long)a.EndTimeMs - other.StartTimeMs) <= 9
+                                && Math.Abs(a.EndX - other.StartX) < 0.1
+                                && Math.Abs(a.EndY - other.StartY) < 0.00001)
+                            {
+                                hasSolidSuccessor = true;
                             }
                         }
                     }
 
+                    double interval = ComputeJudgeIntervalMs(a.StartTimeMs, group.Id, engine, density);
                     int[] ticks = (!effectiveIsVoid && !a.IsZeroLength)
-                        ? GenerateLongNoteTicks(a.StartTimeMs, a.EndTimeMs, group.Id, engine, density, firstIndex: renderHead ? 1 : 0, isArc: true)
+                        ? GenerateLongNoteTicks(a.StartTimeMs, a.EndTimeMs, interval, firstIndex: renderHead ? 1 : 0, isArc: true)
                         : Array.Empty<int>();
-                    _arcs.Add(new IndexedArc(arcIdx, a, effectiveIsVoid, ticks));
+                    _arcs.Add(new IndexedArc(arcIdx, a, effectiveIsVoid, renderHead, hasSolidSuccessor, interval, ticks));
                     totalObjects += ticks.Length;
+
+                    if (!effectiveIsVoid)
+                        GetOrCreateColorState(a.Color);
 
                     string customFx = (string.IsNullOrEmpty(a.HitSound) || string.Equals(a.HitSound, "none", StringComparison.OrdinalIgnoreCase))
                         ? null
@@ -430,23 +654,35 @@ namespace ArcPractice.Chart
             _stats = new JudgmentStats(totalObjects);
         }
 
+        private LogicColorState GetOrCreateColorState(int colorId)
+        {
+            if (!_colorStates.TryGetValue(colorId, out var state))
+            {
+                state = new LogicColorState(colorId);
+                _colorStates[colorId] = state;
+            }
+            return state;
+        }
+
         public void Reset(double startChartTimeMs)
         {
             int total = _stats.TotalObjects;
             _stats = new JudgmentStats(total);
             _consumedTaps.Clear();
             _consumedArcTaps.Clear();
+            _holdActivated.Clear();
             _holdAudioPlayed.Clear();
             _arcAudioPlayed.Clear();
+            _arcChainEnded.Clear();
             _instantArcContacted.Clear();
             _holdNextTickIndex.Clear();
-            _holdLastHeldRealSec.Clear();
             _holdActive.Clear();
             _arcNextTickIndex.Clear();
-            _arcLastHeldRealSec.Clear();
-            _arcRedConflictUntilRealSec.Clear();
             _arcVisualState.Clear();
-            _fingerColorLock.Clear();
+            _usedArcTouchIds.Clear();
+            _previousActiveTouchIds.Clear();
+            foreach (var kv in _colorStates)
+                kv.Value.Reset();
             _activeEffects.Clear();
             _previousChartTimeMs = startChartTimeMs;
 
@@ -480,6 +716,10 @@ namespace ArcPractice.Chart
                     _arcAudioPlayed.Add(a.GlobalIndex);
                     _instantArcContacted.Add(a.GlobalIndex);
                 }
+                if (a.Note.EndTimeMs < startChartTimeMs - 5.0)
+                {
+                    _arcChainEnded.Add(a.GlobalIndex);
+                }
                 int first = a.TicksMs.Length;
                 for (int k = 0; k < a.TicksMs.Length; k++)
                 {
@@ -495,10 +735,15 @@ namespace ArcPractice.Chart
             double playbackRate,
             bool isAutoPlay,
             bool judgmentSuspended,
-            IReadOnlyList<TouchContactSample> touches)
+            IReadOnlyList<TouchContactSample> touches,
+            double cameraHitboxScale = 1.0,
+            double skyHeightScale = 1.0)
         {
             double safeRate = Math.Max(0.25, playbackRate);
+            // Device offset scales with rate from its 1.00x baseline; all chart judgment windows stay in chart-time ms!
             double calibratedChartMs = chartTimeMs - JudgeOffsetBaseMs * safeRate;
+            double safeCamScale = Math.Max(1.0, cameraHitboxScale);
+            double safeSkyScale = Math.Max(1.0, skyHeightScale);
 
             double lifetimeSec = HitEffectLifetimeRealMs / 1000.0;
             for (int i = _activeEffects.Count - 1; i >= 0; i--)
@@ -516,17 +761,27 @@ namespace ArcPractice.Chart
                     activeTouchIds.Add(touches[i].TouchId);
                     if (touches[i].GroundLane.HasValue)
                         pressedLanes.Add(touches[i].GroundLane.Value);
+                    if (touches[i].SecondaryGroundLane.HasValue)
+                        pressedLanes.Add(touches[i].SecondaryGroundLane.Value);
                 }
             }
 
-            if (_fingerColorLock.Count > 0)
+            // Release any touches that ended since last frame (matching GameModel::onTouchesEnded 0x100739988)
+            if (_previousActiveTouchIds.Count > 0)
             {
-                var staleIds = new List<int>();
-                foreach (var kv in _fingerColorLock)
-                    if (!activeTouchIds.Contains(kv.Key)) staleIds.Add(kv.Key);
-                for (int i = 0; i < staleIds.Count; i++)
-                    _fingerColorLock.Remove(staleIds[i]);
+                foreach (int prevId in _previousActiveTouchIds)
+                {
+                    if (!activeTouchIds.Contains(prevId))
+                    {
+                        foreach (var kv in _colorStates)
+                            kv.Value.ReleaseTouch(prevId, calibratedChartMs, _usedArcTouchIds, fromCrossUnlock: false);
+                        _usedArcTouchIds.Remove(prevId);
+                    }
+                }
             }
+            _previousActiveTouchIds.Clear();
+            foreach (int id in activeTouchIds)
+                _previousActiveTouchIds.Add(id);
 
             var sounds = new List<JudgedSoundTrigger>();
             var instantContacts = new List<InstantArcContactEvent>();
@@ -539,7 +794,15 @@ namespace ArcPractice.Chart
                 }
                 else
                 {
-                    RunManualTouchStep(calibratedChartMs, chartTimeMs, hostRealSec, safeRate, touches ?? Array.Empty<TouchContactSample>(), sounds, instantContacts);
+                    RunManualTouchStep(
+                        calibratedChartMs,
+                        chartTimeMs,
+                        hostRealSec,
+                        safeCamScale,
+                        safeSkyScale,
+                        touches ?? Array.Empty<TouchContactSample>(),
+                        sounds,
+                        instantContacts);
                 }
             }
             _previousChartTimeMs = chartTimeMs;
@@ -605,7 +868,6 @@ namespace ArcPractice.Chart
             for (int i = 0; i < _holds.Count; i++)
             {
                 var h = _holds[i];
-                // Exact AffdataEdit ArcHoldNoteManager.JudgeHoldNotes: play TapSound once when Hold head is crossed!
                 if (!_holdAudioPlayed.Contains(h.GlobalIndex)
                     && chartTimeMs >= h.Note.StartTimeMs
                     && chartTimeMs <= h.Note.EndTimeMs)
@@ -621,7 +883,6 @@ namespace ArcPractice.Chart
                 int idx = _holdNextTickIndex.TryGetValue(h.GlobalIndex, out int cur) ? cur : 0;
                 while (idx < h.TicksMs.Length && h.TicksMs[idx] <= chartTimeMs)
                 {
-                    // Continuous Hold ticks are silent (head already triggered TapSound)
                     RecordHit(JudgmentGrade.ShinyPure, 0.0, isTap: false);
                     SpawnEffect(JudgmentGrade.ShinyPure, TimingBias.Exact, h.WorldX, 0.05, chartTimeMs, hostRealSec, isSky: false, isContinuousTick: true);
                     idx++;
@@ -634,7 +895,6 @@ namespace ArcPractice.Chart
                 var a = _arcs[i];
                 if (a.EffectiveIsVoid) continue;
 
-                // Exact AffdataEdit ArcArcManager.JudgeArcs: zero-length slam arcs emit ArcSound AND pulse particle_arc!
                 if (a.Note.IsZeroLength)
                 {
                     bool crossedNow = chartTimeMs >= a.Note.StartTimeMs
@@ -655,7 +915,6 @@ namespace ArcPractice.Chart
                     continue;
                 }
 
-                // Exact AffdataEdit ArcArcManager.JudgeArcs: play ArcSound once when solid Arc head is crossed!
                 if (!_arcAudioPlayed.Contains(a.GlobalIndex)
                     && chartTimeMs > a.Note.StartTimeMs
                     && chartTimeMs <= a.Note.EndTimeMs)
@@ -670,7 +929,6 @@ namespace ArcPractice.Chart
                 int idx = _arcNextTickIndex.TryGetValue(a.GlobalIndex, out int cur) ? cur : 0;
                 while (idx < a.TicksMs.Length && a.TicksMs[idx] <= chartTimeMs)
                 {
-                    // Continuous Arc ticks are silent (arc head already triggered ArcSound)
                     var (ax, ay) = a.Note.PositionAt(a.TicksMs[idx]);
                     double wx = ChartWorldCoordinates.ArcXToWorld(ax);
                     double wy = ChartWorldCoordinates.ArcYToWorld(ay);
@@ -682,86 +940,194 @@ namespace ArcPractice.Chart
             }
         }
 
+        private enum TouchBeganCandidateKind
+        {
+            None,
+            Tap,
+            ArcTap,
+            Hold
+        }
+
         private void RunManualTouchStep(
             double calibratedChartMs,
             double rawChartMs,
             double hostRealSec,
-            double playbackRate,
+            double cameraHitboxScale,
+            double skyHeightScale,
             IReadOnlyList<TouchContactSample> touches,
             List<JudgedSoundTrigger> sounds,
             List<InstantArcContactEvent> instantContacts)
         {
-            double farChartWindow = FarWindowMs * playbackRate;
+            double arcTapTolX = ArcTapToleranceWorldX * cameraHitboxScale;
+            double arcTapTolYUp = ArcTapToleranceWorldYUp * cameraHitboxScale;
+            double arcTapTolYDown = ArcTapToleranceWorldYDown * cameraHitboxScale;
+            double arcTolX = ArcTrackToleranceWorldX * cameraHitboxScale;
+            double arcTolY = ArcTrackToleranceWorldY * cameraHitboxScale;
+            double skyClampMaxY = ArcSkyClampMaxY * skyHeightScale;
 
-            // 1. Arbitrate new touch-down events across Ground Taps & Sky ArcTaps
+            // 1. BeginFrame on all LogicColor states + arc chain-end reset (0x1007a8840 & 0x1000d4644)
+            foreach (var kv in _colorStates)
+                kv.Value.BeginFrame(calibratedChartMs);
+
+            var activeSolidArcIndices = new List<int>();
+            for (int i = 0; i < _arcs.Count; i++)
+            {
+                var a = _arcs[i];
+                if (a.EffectiveIsVoid) continue;
+
+                if (!a.Note.IsZeroLength && calibratedChartMs > a.Note.EndTimeMs && !_arcChainEnded.Contains(a.GlobalIndex))
+                {
+                    _arcChainEnded.Add(a.GlobalIndex);
+                    if (!a.HasSolidSuccessor)
+                        GetOrCreateColorState(a.Note.Color).OnArcChainEnded();
+                }
+
+                if (!a.Note.IsZeroLength
+                    && calibratedChartMs >= a.Note.StartTimeMs
+                    && calibratedChartMs <= a.Note.EndTimeMs)
+                {
+                    activeSolidArcIndices.Add(i);
+                }
+            }
+
+            // 2. Cross-Arc Unlock (exact GameModel 0x10073ae5c..0x10073afb4):
+            // When two active solid arcs of different colors come within 2.00 world units (200 Arcaea units),
+            // suspend color-locking on both colors for 500ms and unlock their fingers without lockout!
+            for (int i = 0; i < activeSolidArcIndices.Count; i++)
+            {
+                var a = _arcs[activeSolidArcIndices[i]];
+                if (a.Note.Color == 3) continue;
+                var (axA, ayA) = a.Note.PositionAt(calibratedChartMs);
+                double wxA = ChartWorldCoordinates.ArcXToWorld(axA);
+                double wyA = ChartWorldCoordinates.ArcYToWorld(ayA);
+
+                for (int j = i + 1; j < activeSolidArcIndices.Count; j++)
+                {
+                    var b = _arcs[activeSolidArcIndices[j]];
+                    if (b.Note.Color == 3 || b.Note.Color == a.Note.Color) continue;
+                    var (axB, ayB) = b.Note.PositionAt(calibratedChartMs);
+                    double dx = wxA - ChartWorldCoordinates.ArcXToWorld(axB);
+                    double dy = wyA - ChartWorldCoordinates.ArcYToWorld(ayB);
+                    if (Math.Sqrt(dx * dx + dy * dy) < CrossArcUnlockDistanceWorld)
+                    {
+                        var colA = GetOrCreateColorState(a.Note.Color);
+                        var colB = GetOrCreateColorState(b.Note.Color);
+
+                        colA.ColorLockSuspended = true;
+                        colA.ColorLockSuspendStartMs = calibratedChartMs;
+                        if (colA.LockedTouchId != -1)
+                            colA.ReleaseTouch(colA.LockedTouchId, calibratedChartMs, _usedArcTouchIds, fromCrossUnlock: true);
+
+                        colB.ColorLockSuspended = true;
+                        colB.ColorLockSuspendStartMs = calibratedChartMs;
+                        if (colB.LockedTouchId != -1)
+                            colB.ReleaseTouch(colB.LockedTouchId, calibratedChartMs, _usedArcTouchIds, fromCrossUnlock: true);
+                    }
+                }
+            }
+
+            // 3. Arbitrate new touch-down events across Ground Taps, Ground Holds & Sky ArcTaps (0x10073c910)
             for (int ti = 0; ti < touches.Count; ti++)
             {
                 var touch = touches[ti];
                 if (!touch.IsNewTouchDown) continue;
 
-                bool hasBest = false;
-                bool bestIsSky = false;
+                TouchBeganCandidateKind bestKind = TouchBeganCandidateKind.None;
                 long bestId = 0;
                 int bestTimeMs = 0;
-                double bestRealOffsetMs = 0;
-                double bestSpatialDist = 0;
+                double bestChartOffsetMs = 0;
+                bool bestIsValidHit = false;
+                double bestSpatialDist = double.MaxValue;
                 double bestWx = 0;
                 double bestWy = 0;
                 string bestCustomHitSound = null;
 
-                if (touch.GroundLane.HasValue)
+                // 3a. Ground Taps on primary / secondary ground lane
+                if (touch.GroundLane.HasValue || touch.SecondaryGroundLane.HasValue)
                 {
-                    int lane = touch.GroundLane.Value;
                     for (int i = 0; i < _taps.Count; i++)
                     {
                         var t = _taps[i];
                         if (_consumedTaps.Contains(t.GlobalIndex)) continue;
                         double dtChart = calibratedChartMs - t.Note.TimeMs;
-                        if (dtChart < -farChartWindow) break;
-                        if (Math.Abs(dtChart) <= farChartWindow && t.Note.Lane == lane)
+                        if (dtChart < -LostWindowMs) break;
+                        if (dtChart <= FarWindowMs && Math.Abs(dtChart) <= LostWindowMs && touch.MatchesGroundLane(t.Note.Lane))
                         {
-                            double realOff = dtChart / playbackRate;
+                            bool candValid = Math.Abs(dtChart) <= FarWindowMs;
                             double dist = Math.Abs(touch.SkyWorldX - t.WorldX) * 0.25;
-                            if (!hasBest || t.Note.TimeMs < bestTimeMs)
+                            if (bestKind == TouchBeganCandidateKind.None
+                                || (candValid && !bestIsValidHit)
+                                || (candValid == bestIsValidHit && t.Note.TimeMs < bestTimeMs))
                             {
-                                hasBest = true;
-                                bestIsSky = false;
+                                bestKind = TouchBeganCandidateKind.Tap;
                                 bestId = t.GlobalIndex;
                                 bestTimeMs = t.Note.TimeMs;
-                                bestRealOffsetMs = realOff;
+                                bestChartOffsetMs = dtChart;
+                                bestIsValidHit = candValid;
                                 bestSpatialDist = dist;
                                 bestWx = t.WorldX;
                                 bestWy = 0.05;
                                 bestCustomHitSound = null;
                             }
-                            break;
+                            if (candValid) break;
+                        }
+                    }
+
+                    // 3b. Ground Holds activation (0x10073cc28..0x10073cd74 & 0x10073cf1c)
+                    for (int i = 0; i < _holds.Count; i++)
+                    {
+                        var h = _holds[i];
+                        if (_holdActivated.Contains(h.GlobalIndex)) continue;
+                        if (!touch.MatchesGroundLane(h.Note.Lane)) continue;
+                        if (calibratedChartMs >= h.Note.StartTimeMs - HoldEarlyActivateWindowMs
+                            && calibratedChartMs < h.Note.EndTimeMs)
+                        {
+                            bool candValid = true;
+                            double dist = Math.Abs(touch.SkyWorldX - h.WorldX) * 0.25;
+                            if (bestKind == TouchBeganCandidateKind.None
+                                || !bestIsValidHit
+                                || h.Note.StartTimeMs < bestTimeMs)
+                            {
+                                bestKind = TouchBeganCandidateKind.Hold;
+                                bestId = h.GlobalIndex;
+                                bestTimeMs = h.Note.StartTimeMs;
+                                bestChartOffsetMs = 0.0;
+                                bestIsValidHit = candValid;
+                                bestSpatialDist = dist;
+                                bestWx = h.WorldX;
+                                bestWy = 0.05;
+                                bestCustomHitSound = null;
+                            }
                         }
                     }
                 }
 
+                // 3c. Sky ArcTaps (0x10073cc94..0x10073cd34 -> 0x10073d0fc with isArcTap=true, NO Y clamping)
                 for (int i = 0; i < _arcTaps.Count; i++)
                 {
                     var at = _arcTaps[i];
                     if (_consumedArcTaps.Contains(at.Key)) continue;
                     double dtChart = calibratedChartMs - at.TimeMs;
-                    if (dtChart < -farChartWindow) break;
-                    if (Math.Abs(dtChart) <= farChartWindow)
+                    if (dtChart < -LostWindowMs) break;
+                    if (dtChart <= FarWindowMs && Math.Abs(dtChart) <= LostWindowMs)
                     {
                         double dx = Math.Abs(touch.SkyWorldX - at.WorldX);
-                        double dy = Math.Abs(touch.SkyWorldY - at.WorldY);
-                        if (dx <= ArcTapToleranceWorldX && dy <= ArcTapToleranceWorldY)
+                        double dy = touch.SkyWorldY - at.WorldY;
+                        if (dx <= arcTapTolX && dy <= arcTapTolYUp && dy >= -arcTapTolYDown)
                         {
-                            double realOff = dtChart / playbackRate;
+                            bool candValid = Math.Abs(dtChart) <= FarWindowMs;
                             double dist = Math.Sqrt(dx * dx + dy * dy);
-                            if (!hasBest
-                                || at.TimeMs < bestTimeMs - 8
-                                || (Math.Abs(at.TimeMs - bestTimeMs) <= 8 && dist < bestSpatialDist))
+                            if (bestKind == TouchBeganCandidateKind.None
+                                || (candValid && !bestIsValidHit)
+                                || (candValid == bestIsValidHit
+                                    && (at.TimeMs < bestTimeMs - 8
+                                        || (Math.Abs(at.TimeMs - bestTimeMs) <= 8 && dist < bestSpatialDist))))
                             {
-                                hasBest = true;
-                                bestIsSky = true;
+                                bestKind = TouchBeganCandidateKind.ArcTap;
                                 bestId = at.Key;
                                 bestTimeMs = at.TimeMs;
-                                bestRealOffsetMs = realOff;
+                                bestChartOffsetMs = dtChart;
+                                bestIsValidHit = candValid;
                                 bestSpatialDist = dist;
                                 bestWx = at.WorldX;
                                 bestWy = at.WorldY;
@@ -771,38 +1137,55 @@ namespace ArcPractice.Chart
                     }
                 }
 
-                if (hasBest)
+                if (bestKind == TouchBeganCandidateKind.Tap || bestKind == TouchBeganCandidateKind.ArcTap)
                 {
-                    var (grade, bias) = ClassifyTapOffset(bestRealOffsetMs);
+                    var (grade, bias) = ClassifyTapOffset(bestChartOffsetMs);
+                    bool isSky = bestKind == TouchBeganCandidateKind.ArcTap;
                     bool isSfxArcTap = false;
-                    if (bestIsSky)
+                    if (isSky)
                     {
                         _consumedArcTaps.Add(bestId);
-                        isSfxArcTap = bestCustomHitSound != null && bestCustomHitSound.EndsWith("_wav", StringComparison.OrdinalIgnoreCase);
-                        sounds.Add(bestCustomHitSound != null ? JudgedSoundTrigger.Custom(bestCustomHitSound) : JudgedSoundTrigger.SkyTap);
+                        if (grade != JudgmentGrade.Lost)
+                        {
+                            isSfxArcTap = bestCustomHitSound != null && bestCustomHitSound.EndsWith("_wav", StringComparison.OrdinalIgnoreCase);
+                            sounds.Add(bestCustomHitSound != null ? JudgedSoundTrigger.Custom(bestCustomHitSound) : JudgedSoundTrigger.SkyTap);
+                        }
                     }
                     else
                     {
                         _consumedTaps.Add((int)bestId);
+                        if (grade != JudgmentGrade.Lost)
+                        {
+                            sounds.Add(JudgedSoundTrigger.Tap);
+                        }
+                    }
+                    RecordHit(grade, bestChartOffsetMs, isTap: true);
+                    SpawnEffect(grade, bias, bestWx, bestWy, rawChartMs, hostRealSec, isSky, isContinuousTick: false, isSfxArcTap: isSfxArcTap);
+                }
+                else if (bestKind == TouchBeganCandidateKind.Hold)
+                {
+                    int holdId = (int)bestId;
+                    _holdActivated.Add(holdId);
+                    if (!_holdAudioPlayed.Contains(holdId))
+                    {
+                        _holdAudioPlayed.Add(holdId);
                         sounds.Add(JudgedSoundTrigger.Tap);
                     }
-                    RecordHit(grade, bestRealOffsetMs, isTap: true);
-                    SpawnEffect(grade, bias, bestWx, bestWy, rawChartMs, hostRealSec, bestIsSky, isContinuousTick: false, isSfxArcTap: isSfxArcTap);
                 }
             }
 
-            // 2. Expire overdue unhit Taps & ArcTaps -> Lost
+            // 4. Expire overdue unhit Taps & ArcTaps -> Lost (> +100ms chart time, exact 0x10073ba68 & 0x10073bd00)
             for (int i = 0; i < _taps.Count; i++)
             {
                 var t = _taps[i];
                 if (_consumedTaps.Contains(t.GlobalIndex)) continue;
-                if (calibratedChartMs - t.Note.TimeMs > farChartWindow)
+                if (calibratedChartMs - t.Note.TimeMs > FarWindowMs)
                 {
                     _consumedTaps.Add(t.GlobalIndex);
                     RecordLost();
                     SpawnEffect(JudgmentGrade.Lost, TimingBias.Late, t.WorldX, 0.05, rawChartMs, hostRealSec, isSky: false);
                 }
-                else if (t.Note.TimeMs - calibratedChartMs > farChartWindow)
+                else if (t.Note.TimeMs - calibratedChartMs > FarWindowMs)
                 {
                     break;
                 }
@@ -812,87 +1195,98 @@ namespace ArcPractice.Chart
             {
                 var at = _arcTaps[i];
                 if (_consumedArcTaps.Contains(at.Key)) continue;
-                if (calibratedChartMs - at.TimeMs > farChartWindow)
+                if (calibratedChartMs - at.TimeMs > FarWindowMs)
                 {
                     _consumedArcTaps.Add(at.Key);
                     RecordLost();
                     SpawnEffect(JudgmentGrade.Lost, TimingBias.Late, at.WorldX, at.WorldY, rawChartMs, hostRealSec, isSky: true);
                 }
-                else if (at.TimeMs - calibratedChartMs > farChartWindow)
+                else if (at.TimeMs - calibratedChartMs > FarWindowMs)
                 {
                     break;
                 }
             }
 
-            // 3. Hold tracking with 105ms wall-clock grace window
-            double graceSec = HoldArcGraceRealMs / 1000.0;
+            // 5. Hold tracking & tick evaluation (0x10073c298, 0x10073c580, 0x10073c670)
             for (int i = 0; i < _holds.Count; i++)
             {
                 var h = _holds[i];
-                bool inWindow = calibratedChartMs >= h.Note.StartTimeMs - farChartWindow
-                                && calibratedChartMs <= h.Note.EndTimeMs + farChartWindow;
-                if (inWindow)
+                bool inSpan = calibratedChartMs >= h.Note.StartTimeMs && calibratedChartMs < h.Note.EndTimeMs;
+                bool touchedOnLane = false;
+                if (inSpan && _holdActivated.Contains(h.GlobalIndex))
                 {
                     for (int ti = 0; ti < touches.Count; ti++)
                     {
-                        if (touches[ti].GroundLane == h.Note.Lane)
+                        if (touches[ti].MatchesGroundLane(h.Note.Lane))
                         {
-                            _holdLastHeldRealSec[h.GlobalIndex] = hostRealSec;
+                            touchedOnLane = true;
                             break;
                         }
                     }
                 }
 
-                double lastHeld = _holdLastHeldRealSec.TryGetValue(h.GlobalIndex, out double lh) ? lh : double.NegativeInfinity;
-                bool isHeld = (hostRealSec - lastHeld) <= graceSec;
                 bool currentlySpanning = h.Note.StartTimeMs <= rawChartMs && rawChartMs <= h.Note.EndTimeMs;
-                _holdActive[h.GlobalIndex] = currentlySpanning && isHeld;
-                if (isHeld && !_holdAudioPlayed.Contains(h.GlobalIndex) && calibratedChartMs >= h.Note.StartTimeMs - farChartWindow)
+                _holdActive[h.GlobalIndex] = currentlySpanning && touchedOnLane;
+                if (touchedOnLane && !_holdAudioPlayed.Contains(h.GlobalIndex))
                 {
                     _holdAudioPlayed.Add(h.GlobalIndex);
                     sounds.Add(JudgedSoundTrigger.Tap);
                 }
 
                 int idx = _holdNextTickIndex.TryGetValue(h.GlobalIndex, out int cur) ? cur : 0;
-                while (idx < h.TicksMs.Length)
+                if (idx < h.TicksMs.Length)
                 {
-                    double tickMs = h.TicksMs[idx];
-                    if (isHeld && calibratedChartMs >= tickMs)
+                    if (touchedOnLane)
                     {
-                        RecordHit(JudgmentGrade.ShinyPure, 0.0, isTap: false);
-                        SpawnEffect(JudgmentGrade.ShinyPure, TimingBias.Exact, h.WorldX, 0.05, rawChartMs, hostRealSec, isSky: false, isContinuousTick: true);
-                        idx++;
-                    }
-                    else if (!isHeld && calibratedChartMs - tickMs > farChartWindow)
-                    {
-                        RecordLost();
-                        idx++;
+                        double hitCutoff = calibratedChartMs + 0.5 * h.JudgeIntervalMs;
+                        while (idx < h.TicksMs.Length && h.TicksMs[idx] <= hitCutoff)
+                        {
+                            RecordHit(JudgmentGrade.ShinyPure, 0.0, isTap: false);
+                            SpawnEffect(JudgmentGrade.ShinyPure, TimingBias.Exact, h.WorldX, 0.05, rawChartMs, hostRealSec, isSky: false, isContinuousTick: true);
+                            idx++;
+                        }
                     }
                     else
                     {
-                        break;
+                        double headMissCutoff = calibratedChartMs - Math.Min(0.5 * h.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                        double bodyMissCutoff = calibratedChartMs - Math.Min(2.0 * h.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                        if (idx == 0 && h.TicksMs[0] <= headMissCutoff)
+                        {
+                            RecordLost();
+                            idx++;
+                        }
+                        while (idx < h.TicksMs.Length && h.TicksMs[idx] <= bodyMissCutoff)
+                        {
+                            RecordLost();
+                            idx++;
+                        }
                     }
+                    _holdNextTickIndex[h.GlobalIndex] = idx;
                 }
-                _holdNextTickIndex[h.GlobalIndex] = idx;
             }
 
-            // 4. Arc multi-finger color binding, Red-Arc collision detection & 105ms grace window
-            var activeArcIndices = new List<int>();
+            // 6. Arc touch evaluation, LogicColor finger locking, red-arc detection & tick scoring
+            //    (0x10073b0ac, 0x10073c0dc, 0x1000d4170, 0x1007a88b4, 0x10073c580, 0x10073c670)
             for (int i = 0; i < _arcs.Count; i++)
             {
                 var a = _arcs[i];
                 if (a.EffectiveIsVoid) continue;
+
+                // 6a. Zero-length slam arcs (head audio & instant vortex pulse)
                 if (a.Note.IsZeroLength)
                 {
                     if (!_arcAudioPlayed.Contains(a.GlobalIndex)
-                        && Math.Abs(calibratedChartMs - a.Note.StartTimeMs) <= farChartWindow)
+                        && calibratedChartMs >= a.Note.StartTimeMs - ArcTouchBeganEarlyWindowMs
+                        && calibratedChartMs <= a.Note.StartTimeMs + ArcTouchBeganEarlyWindowMs)
                     {
                         double swx = ChartWorldCoordinates.ArcXToWorld(a.Note.StartX);
                         double swy = ChartWorldCoordinates.ArcYToWorld(a.Note.StartY);
                         for (int ti = 0; ti < touches.Count; ti++)
                         {
-                            if (Math.Abs(touches[ti].SkyWorldX - swx) <= ArcTrackToleranceWorldX
-                                && Math.Abs(touches[ti].SkyWorldY - swy) <= ArcTrackToleranceWorldY)
+                            var touch = touches[ti];
+                            if (!touch.IsNewTouchDown && calibratedChartMs < a.Note.StartTimeMs) continue;
+                            double clampedY = Math.Max(ArcSkyClampMinY, Math.Min(skyClampMaxY, touch.SkyWorldY));
+                            if (Math.Abs(touch.SkyWorldX - swx) <= arcTolX && Math.Abs(clampedY - swy) <= arcTolY)
                             {
                                 _arcAudioPlayed.Add(a.GlobalIndex);
                                 sounds.Add(JudgedSoundTrigger.SkyTap);
@@ -903,99 +1297,142 @@ namespace ArcPractice.Chart
                     }
                     continue;
                 }
-                if (calibratedChartMs >= a.Note.StartTimeMs - 60.0 && calibratedChartMs <= a.Note.EndTimeMs + 60.0)
-                    activeArcIndices.Add(i);
-                else
-                    _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Idle;
-            }
 
-            for (int ai = 0; ai < activeArcIndices.Count; ai++)
-            {
-                var a = _arcs[activeArcIndices[ai]];
-                var (ax, ay) = a.Note.PositionAt(calibratedChartMs);
+                bool inActiveSpan = calibratedChartMs >= a.Note.StartTimeMs && calibratedChartMs <= a.Note.EndTimeMs;
+                bool inEarlyTouchSpan = calibratedChartMs >= a.Note.StartTimeMs - ArcTouchBeganEarlyWindowMs && calibratedChartMs < a.Note.StartTimeMs;
+
+                if (!inActiveSpan && !inEarlyTouchSpan)
+                {
+                    // Still allow overdue ticks after EndTimeMs to expire as Lost!
+                    int tailIdx = _arcNextTickIndex.TryGetValue(a.GlobalIndex, out int tcur) ? tcur : 0;
+                    if (tailIdx < a.TicksMs.Length && calibratedChartMs > a.Note.EndTimeMs)
+                    {
+                        double headMissCutoff = calibratedChartMs - Math.Min(0.5 * a.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                        double bodyMissCutoff = calibratedChartMs - Math.Min(2.0 * a.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                        if (tailIdx == 0 && a.RenderHead && a.TicksMs[0] <= headMissCutoff)
+                        {
+                            RecordLost();
+                            tailIdx++;
+                        }
+                        while (tailIdx < a.TicksMs.Length && a.TicksMs[tailIdx] <= bodyMissCutoff)
+                        {
+                            RecordLost();
+                            tailIdx++;
+                        }
+                        _arcNextTickIndex[a.GlobalIndex] = tailIdx;
+                    }
+                    _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Idle;
+                    continue;
+                }
+
+                double evalTime = Math.Max(a.Note.StartTimeMs, Math.Min(a.Note.EndTimeMs, calibratedChartMs));
+                var (ax, ay) = a.Note.PositionAt(evalTime);
                 double wx = ChartWorldCoordinates.ArcXToWorld(ax);
                 double wy = ChartWorldCoordinates.ArcYToWorld(ay);
 
-                bool hasValidFinger = false;
-                bool triggeredConflict = false;
+                var colorState = GetOrCreateColorState(a.Note.Color);
+
+                // Collect spatially intersecting touches (with Arcaea's [1.0, 5.5*skyScale] Y clamp!)
+                // Check valid/locked/free touches before conflicting touches so touch ordering never causes false red flicker.
+                bool heldThisFrame = false;
+                bool anyIntersectingTouch = false;
+                int firstConflictingTouchId = -1;
 
                 for (int ti = 0; ti < touches.Count; ti++)
                 {
                     var touch = touches[ti];
-                    if (Math.Abs(touch.SkyWorldX - wx) <= ArcTrackToleranceWorldX
-                        && Math.Abs(touch.SkyWorldY - wy) <= ArcTrackToleranceWorldY)
+                    if (inEarlyTouchSpan && !touch.IsNewTouchDown) continue;
+
+                    double clampedY = Math.Max(ArcSkyClampMinY, Math.Min(skyClampMaxY, touch.SkyWorldY));
+                    if (Math.Abs(touch.SkyWorldX - wx) <= arcTolX && Math.Abs(clampedY - wy) <= arcTolY)
                     {
-                        if (_fingerColorLock.TryGetValue(touch.TouchId, out int lockedColor) && lockedColor != a.Note.Color)
+                        anyIntersectingTouch = true;
+                        bool canSucceed = colorState.ColorId == 3
+                            || colorState.LockedTouchId == touch.TouchId
+                            || colorState.ColorLockSuspended
+                            || (colorState.LockedTouchId == -1 && !_usedArcTouchIds.Contains(touch.TouchId));
+
+                        if (canSucceed)
                         {
-                            triggeredConflict = true;
+                            if (colorState.TryLockTouch(touch.TouchId, calibratedChartMs, a.JudgeIntervalMs, _usedArcTouchIds))
+                            {
+                                heldThisFrame = true;
+                                break;
+                            }
                         }
-                        else
+                        else if (firstConflictingTouchId == -1)
                         {
-                            _fingerColorLock[touch.TouchId] = a.Note.Color;
-                            hasValidFinger = true;
+                            firstConflictingTouchId = touch.TouchId;
                         }
                     }
                 }
 
-                if (triggeredConflict && !hasValidFinger)
+                if (!heldThisFrame && anyIntersectingTouch && firstConflictingTouchId != -1)
                 {
-                    _arcRedConflictUntilRealSec[a.GlobalIndex] = hostRealSec + 0.22;
-                    _arcLastHeldRealSec[a.GlobalIndex] = double.NegativeInfinity;
-                }
-                else if (hasValidFinger)
-                {
-                    _arcLastHeldRealSec[a.GlobalIndex] = hostRealSec;
+                    // Trigger LogicColor red-arc conflict / lockout state
+                    colorState.TryLockTouch(firstConflictingTouchId, calibratedChartMs, a.JudgeIntervalMs, _usedArcTouchIds);
                 }
 
-                double conflictUntil = _arcRedConflictUntilRealSec.TryGetValue(a.GlobalIndex, out double cu) ? cu : double.NegativeInfinity;
-                bool inConflict = hostRealSec < conflictUntil;
-                double lastHeld = _arcLastHeldRealSec.TryGetValue(a.GlobalIndex, out double lh) ? lh : double.NegativeInfinity;
-                bool isHeldWithGrace = !inConflict && ((hostRealSec - lastHeld) <= graceSec);
+                if (colorState.RedRemainingMs >= 0.0)
+                    _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.RedConflict;
+                else if (heldThisFrame && inActiveSpan)
+                    _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Active;
+                else
+                    _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Idle;
 
-                if (inConflict) _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.RedConflict;
-                else if (isHeldWithGrace) _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Active;
-                else _arcVisualState[a.GlobalIndex] = ArcTrackingVisualState.Idle;
-
-                if (isHeldWithGrace && !_arcAudioPlayed.Contains(a.GlobalIndex) && calibratedChartMs >= a.Note.StartTimeMs - 60.0)
+                if (heldThisFrame && !_arcAudioPlayed.Contains(a.GlobalIndex))
                 {
                     _arcAudioPlayed.Add(a.GlobalIndex);
                     sounds.Add(JudgedSoundTrigger.SkyTap);
                 }
 
-                int idx = _arcNextTickIndex.TryGetValue(a.GlobalIndex, out int cur) ? cur : 0;
-                while (idx < a.TicksMs.Length)
+                if (inActiveSpan)
                 {
-                    double tickMs = a.TicksMs[idx];
-                    if (isHeldWithGrace && calibratedChartMs >= tickMs)
+                    int idx = _arcNextTickIndex.TryGetValue(a.GlobalIndex, out int cur) ? cur : 0;
+                    if (idx < a.TicksMs.Length)
                     {
-                        RecordHit(JudgmentGrade.ShinyPure, 0.0, isTap: false);
-                        SpawnEffect(JudgmentGrade.ShinyPure, TimingBias.Exact, wx, wy, rawChartMs, hostRealSec, isSky: true, isContinuousTick: true);
-                        idx++;
-                    }
-                    else if (!isHeldWithGrace && calibratedChartMs - tickMs > farChartWindow)
-                    {
-                        RecordLost();
-                        idx++;
-                    }
-                    else
-                    {
-                        break;
+                        if (heldThisFrame)
+                        {
+                            double hitCutoff = calibratedChartMs + 0.5 * a.JudgeIntervalMs;
+                            while (idx < a.TicksMs.Length && a.TicksMs[idx] <= hitCutoff)
+                            {
+                                RecordHit(JudgmentGrade.ShinyPure, 0.0, isTap: false);
+                                SpawnEffect(JudgmentGrade.ShinyPure, TimingBias.Exact, wx, wy, rawChartMs, hostRealSec, isSky: true, isContinuousTick: true);
+                                idx++;
+                            }
+                        }
+                        else
+                        {
+                            double headMissCutoff = calibratedChartMs - Math.Min(0.5 * a.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                            double bodyMissCutoff = calibratedChartMs - Math.Min(2.0 * a.JudgeIntervalMs, LongNoteMaxMissGraceMs);
+                            if (idx == 0 && a.RenderHead && a.TicksMs[0] <= headMissCutoff)
+                            {
+                                RecordLost();
+                                idx++;
+                            }
+                            while (idx < a.TicksMs.Length && a.TicksMs[idx] <= bodyMissCutoff)
+                            {
+                                RecordLost();
+                                idx++;
+                            }
+                        }
+                        _arcNextTickIndex[a.GlobalIndex] = idx;
                     }
                 }
-                _arcNextTickIndex[a.GlobalIndex] = idx;
             }
         }
 
-        private static (JudgmentGrade grade, TimingBias bias) ClassifyTapOffset(double realOffsetMs)
+        private static (JudgmentGrade grade, TimingBias bias) ClassifyTapOffset(double chartOffsetMs)
         {
-            double absMs = Math.Abs(realOffsetMs);
-            TimingBias bias = absMs < 1.0 ? TimingBias.Exact : (realOffsetMs < 0.0 ? TimingBias.Early : TimingBias.Late);
+            double absMs = Math.Abs(chartOffsetMs);
+            TimingBias bias = absMs < 1.0 ? TimingBias.Exact : (chartOffsetMs < 0.0 ? TimingBias.Early : TimingBias.Late);
             if (absMs <= ShinyPureWindowMs) return (JudgmentGrade.ShinyPure, bias);
             if (absMs <= PureWindowMs) return (JudgmentGrade.Pure, bias);
-            return (JudgmentGrade.Far, bias);
+            if (absMs <= FarWindowMs) return (JudgmentGrade.Far, bias);
+            return (JudgmentGrade.Lost, bias);
         }
 
-        private void RecordHit(JudgmentGrade grade, double realOffsetMs, bool isTap)
+        private void RecordHit(JudgmentGrade grade, double offsetMs, bool isTap)
         {
             switch (grade)
             {
@@ -1006,12 +1443,12 @@ namespace ArcPractice.Chart
                     break;
                 case JudgmentGrade.Pure:
                     _stats.PureCount++;
-                    if (realOffsetMs < 0.0) _stats.PureEarlyCount++;
+                    if (offsetMs < 0.0) _stats.PureEarlyCount++;
                     else _stats.PureLateCount++;
                     _stats.Combo++;
                     break;
                 case JudgmentGrade.Far:
-                    if (realOffsetMs < 0.0) _stats.FarEarlyCount++;
+                    if (offsetMs < 0.0) _stats.FarEarlyCount++;
                     else _stats.FarLateCount++;
                     _stats.Combo++;
                     break;
@@ -1026,7 +1463,7 @@ namespace ArcPractice.Chart
             if (isTap)
             {
                 _stats.TapSampleCount++;
-                _stats.CumulativeTapOffsetRealMs += realOffsetMs;
+                _stats.CumulativeTapOffsetRealMs += offsetMs;
             }
         }
 
@@ -1053,27 +1490,33 @@ namespace ArcPractice.Chart
         }
 
         /// <summary>
-        /// Exact AffdataEdit ArcHold/ArcArc.CalculateJudgeTimings formula:
-        /// interval = 60000 / bpm / (bpm >= 255 ? 1 : 2) / TimingPointDensityFactor;
+        /// Exact LogicLongNoteBase interval formula (Arc-mobile 0x10087906c):
+        /// interval = 60000 / abs(bpm) / (abs(bpm) >= 255 ? 1 : 2) / TimingPointDensityFactor.
+        /// </summary>
+        private static double ComputeJudgeIntervalMs(int startMs, int groupId, ChartTimingEngine timingEngine, double densityFactor)
+        {
+            double bpm = Math.Abs(timingEngine.BpmAt(startMs, groupId));
+            if (bpm <= 1e-6) return 250.0;
+            return 60000.0 / bpm / (bpm >= 255.0 ? 1.0 : 2.0) / Math.Max(0.01, densityFactor);
+        }
+
+        /// <summary>
+        /// Exact LogicLongNoteBase::calculateJudgeTimings formula (Arc-mobile 0x1008790d8):
         /// Hold uses firstIndex = 1; Solid Arc uses firstIndex = RenderHead ? 1 : 0.
         /// </summary>
         private static int[] GenerateLongNoteTicks(
             int startMs,
             int endMs,
-            int groupId,
-            ChartTimingEngine timingEngine,
-            double densityFactor,
+            double interval,
             int firstIndex,
             bool isArc)
         {
             if (endMs <= startMs) return Array.Empty<int>();
-            double bpm = Math.Abs(timingEngine.BpmAt(startMs, groupId));
-            if (bpm <= 1e-6)
+            if (double.IsNaN(interval) || interval <= 0.0)
                 return isArc ? new[] { startMs } : new[] { (int)(startMs + ((long)endMs - startMs) * 0.5) };
 
-            double interval = 60000.0 / bpm / (bpm >= 255.0 ? 1.0 : 2.0) / Math.Max(0.01, densityFactor);
             double total = Math.Floor(((long)endMs - startMs) / interval);
-            if (firstIndex >= total || double.IsNaN(interval) || interval <= 0.0)
+            if (firstIndex >= total)
                 return new[] { (int)(startMs + ((long)endMs - startMs) * 0.5) };
 
             int maxTicks = Math.Min((int)total, 8192);

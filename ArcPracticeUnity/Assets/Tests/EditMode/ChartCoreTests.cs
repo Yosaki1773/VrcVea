@@ -283,8 +283,8 @@ timing(0,120.00,4.00);
 (1000,1);
 (1500,2);
 (2000,3);
-arc(3000,4000,0.50,0.50,s,0.50,0.50,0,none,false);
-arc(3000,4000,0.50,0.50,s,0.50,0.50,1,none,false);
+arc(3000,4000,0.00,0.00,s,0.50,0.50,0,none,false);
+arc(3000,4000,1.00,1.00,s,0.50,0.50,1,none,false);
 ";
             var doc = new AffParser().Parse(aff);
             var judge = new JudgmentEngine(doc);
@@ -307,28 +307,142 @@ arc(3000,4000,0.50,0.50,s,0.50,0.50,1,none,false);
             Assert.AreEqual(2, r2.Stats.Combo);
             Assert.AreEqual(40.0, r2.Stats.MeanTapOffsetMs, 1e-6);
 
-            // 3. Tap 3 unhit past +100ms window -> Lost & combo reset
-            var r3 = judge.Update(2150.0, 2.15, 1.0, false, false, Array.Empty<TouchContactSample>());
+            // 3. Tap 3 unhit past +100ms window -> Lost & combo reset (exact Arc-mobile 0x10073ba68)
+            var r3 = judge.Update(2105.0, 2.105, 1.0, false, false, Array.Empty<TouchContactSample>());
             Assert.AreEqual(1, r3.Stats.LostCount);
             Assert.AreEqual(0, r3.Stats.Combo);
 
-            // 4. Overlapping blue (0) and red (1) arcs touched by ONE finger -> Red-Arc conflict on second arc,
-            // head plays single Arc sound once, and subsequent continuous ticks are strictly silent!
-            double arcWx = ChartWorldCoordinates.ArcXToWorld(0.5);
+            // 4. Separate blue (0, x=0.0) and red (1, x=1.0) arcs:
+            // Touching blue with finger 9 locks finger 9 to blue and emits ArcSound once;
+            // dragging that SAME finger 9 onto red (distance >= 2.00) triggers Red-Arc conflict!
+            double blueWx = ChartWorldCoordinates.ArcXToWorld(0.0);
+            double redWx = ChartWorldCoordinates.ArcXToWorld(1.0);
             double arcWy = ChartWorldCoordinates.ArcYToWorld(0.5);
             var r4 = judge.Update(
                 3050.0, 3.05, 1.0, false, false,
-                new[] { new TouchContactSample(9, groundLane: null, skyWorldX: arcWx, skyWorldY: arcWy, isNewTouchDown: true) });
+                new[] { new TouchContactSample(9, groundLane: null, skyWorldX: blueWx, skyWorldY: arcWy, isNewTouchDown: true) });
             Assert.AreEqual(ArcTrackingVisualState.Active, r4.ArcVisualStates[0]);
-            Assert.AreEqual(ArcTrackingVisualState.RedConflict, r4.ArcVisualStates[1]);
+            Assert.AreEqual(ArcTrackingVisualState.Idle, r4.ArcVisualStates[1]);
             Assert.AreEqual(1, r4.SoundTriggers.Count, "Arc head touch must emit single ArcSound once.");
             Assert.AreEqual(JudgedSoundTrigger.SkyTap, r4.SoundTriggers[0]);
 
-            // Subsequent tick at 3300ms while holding the same arc must remain strictly silent
+            // Dragging same finger 9 onto red arc without lifting -> RedConflict on red arc
+            var rConflict = judge.Update(
+                3120.0, 3.12, 1.0, false, false,
+                new[] { new TouchContactSample(9, groundLane: null, skyWorldX: redWx, skyWorldY: arcWy, isNewTouchDown: false) });
+            Assert.AreEqual(ArcTrackingVisualState.RedConflict, rConflict.ArcVisualStates[1]);
+
+            // Moving finger 9 back to blue arc at 3300ms while holding must remain strictly silent
             var r5 = judge.Update(
                 3300.0, 3.30, 1.0, false, false,
-                new[] { new TouchContactSample(9, groundLane: null, skyWorldX: arcWx, skyWorldY: arcWy, isNewTouchDown: false) });
+                new[] { new TouchContactSample(9, groundLane: null, skyWorldX: blueWx, skyWorldY: arcWy, isNewTouchDown: false) });
+            Assert.AreEqual(ArcTrackingVisualState.Active, r5.ArcVisualStates[0]);
             Assert.AreEqual(0, r5.SoundTriggers.Count, "Continuous Arc ticks after head must be strictly silent.");
+        }
+
+        [Test]
+        public void OfficialArcaeaTimingWindows_ChartTimeSpeedInvarianceAndArcRules()
+        {
+            const string aff = @"AudioOffset:0
+-
+timing(0,120.00,4.00);
+(1000,1);
+(2000,2);
+(3000,3);
+(4000,4);
+arc(5000,6000,0.00,0.00,s,0.00,0.00,0,none,false);
+arc(6200,7200,0.00,0.00,s,0.00,0.00,0,none,false);
+arc(8000,9000,0.50,0.50,s,0.50,0.50,0,none,false);
+arc(8000,9000,0.50,0.50,s,0.50,0.50,1,none,false);
+arc(10000,11000,0.50,0.50,s,0.50,0.50,3,none,false);
+";
+            var doc = new AffParser().Parse(aff);
+            var judge = new JudgmentEngine(doc);
+            judge.Reset(0.0);
+
+            // 1. At 0.50x slow speed, chart-time windows remain ±25/±50/±100/-120..+100 (NOT shrunk to ±12.5/±50!)
+            // Tap 1 @ 1000ms: -130ms (< -120ms) is ignored
+            var tooEarly = judge.Update(
+                870.0, 1.74, 0.5, false, false,
+                new[] { new TouchContactSample(1, groundLane: 1, skyWorldX: ChartWorldCoordinates.LaneToWorldX(1), skyWorldY: 0.1, isNewTouchDown: true) });
+            Assert.AreEqual(0, tooEarly.Stats.LostCount);
+            Assert.AreEqual(0, tooEarly.ConsumedTapIndices.Count);
+
+            // Tap 1 @ 1000ms: -110ms (-120..-101ms) triggers Early Lost silently at 0.50x
+            var earlyLost = judge.Update(
+                890.0, 1.78, 0.5, false, false,
+                new[] { new TouchContactSample(2, groundLane: 1, skyWorldX: ChartWorldCoordinates.LaneToWorldX(1), skyWorldY: 0.1, isNewTouchDown: true) });
+            Assert.AreEqual(1, earlyLost.Stats.LostCount);
+            Assert.AreEqual(0, earlyLost.Stats.Combo);
+            Assert.AreEqual(0, earlyLost.SoundTriggers.Count);
+            CollectionAssert.Contains(earlyLost.ConsumedTapIndices, 0);
+
+            // Tap 2 @ 2000ms at 0.50x: -20ms chart time is STILL Shiny Pure (not Pure Early!)
+            var slowShiny = judge.Update(
+                1980.0, 3.96, 0.5, false, false,
+                new[] { new TouchContactSample(3, groundLane: 2, skyWorldX: ChartWorldCoordinates.LaneToWorldX(2), skyWorldY: 0.1, isNewTouchDown: true) });
+            Assert.AreEqual(1, slowShiny.Stats.ShinyPureCount);
+            Assert.AreEqual(1, slowShiny.Stats.Combo);
+
+            // Tap 3 @ 3000ms at 2.00x fast speed: -150ms chart time is IGNORED (does not falsely hit at 2.00x!)
+            var fastTooEarly = judge.Update(
+                2850.0, 1.425, 2.0, false, false,
+                new[] { new TouchContactSample(4, groundLane: 3, skyWorldX: ChartWorldCoordinates.LaneToWorldX(3), skyWorldY: 0.1, isNewTouchDown: true) });
+            CollectionAssert.DoesNotContain(fastTooEarly.ConsumedTapIndices, 2);
+
+            // Tap 3 @ 3000ms at 2.00x: -40ms -> Pure Early
+            var fastPureEarly = judge.Update(
+                2960.0, 1.48, 2.0, false, false,
+                new[] { new TouchContactSample(5, groundLane: 3, skyWorldX: ChartWorldCoordinates.LaneToWorldX(3), skyWorldY: 0.1, isNewTouchDown: true) });
+            Assert.AreEqual(1, fastPureEarly.Stats.PureEarlyCount);
+            Assert.AreEqual(2, fastPureEarly.Stats.Combo);
+
+            // Tap 4 @ 4000ms: expires overdue at > +100ms chart time (exact Arc-mobile 0x10073ba68)
+            var stillAlive = judge.Update(4095.0, 4.095, 1.0, false, false, Array.Empty<TouchContactSample>());
+            Assert.AreEqual(1, stillAlive.Stats.LostCount);
+            var overdueLost = judge.Update(4105.0, 4.105, 1.0, false, false, Array.Empty<TouchContactSample>());
+            Assert.AreEqual(2, overdueLost.Stats.LostCount);
+            CollectionAssert.Contains(overdueLost.ConsumedTapIndices, 3);
+
+            // 2. Low Arc Y-clamping (touchY = 0.0 clamped to 1.0 catches y = 0.0 arc @ worldY = 1.0)
+            //    + Mid-arc lift triggers lockout -> immediate re-grab turns RedConflict!
+            double leftArcWx = ChartWorldCoordinates.ArcXToWorld(0.0);
+            var arcGrab = judge.Update(
+                5100.0, 5.10, 1.0, false, false,
+                new[] { new TouchContactSample(10, groundLane: 1, skyWorldX: leftArcWx, skyWorldY: -0.5, isNewTouchDown: true) });
+            Assert.AreEqual(ArcTrackingVisualState.Active, arcGrab.ArcVisualStates[0]);
+
+            // Lift finger 10 mid-arc at 5300ms
+            judge.Update(5300.0, 5.30, 1.0, false, false, Array.Empty<TouchContactSample>());
+            // Immediately re-grab with finger 11 at 5400ms (within min(4*250, 1000) = 1000ms lockout) -> RedConflict!
+            var regrabMidArc = judge.Update(
+                5400.0, 5.40, 1.0, false, false,
+                new[] { new TouchContactSample(11, groundLane: 1, skyWorldX: leftArcWx, skyWorldY: 1.0, isNewTouchDown: true) });
+            Assert.AreEqual(ArcTrackingVisualState.RedConflict, regrabMidArc.ArcVisualStates[0]);
+
+            // 3. After Arc 0 ends (> 6000ms, no successor), LogicColor lockout resets -> Arc 1 @ 6200ms grabs cleanly!
+            judge.Update(6050.0, 6.05, 1.0, false, false, Array.Empty<TouchContactSample>());
+            var nextArcGrab = judge.Update(
+                6250.0, 6.25, 1.0, false, false,
+                new[] { new TouchContactSample(12, groundLane: 1, skyWorldX: leftArcWx, skyWorldY: 1.0, isNewTouchDown: true) });
+            Assert.AreEqual(ArcTrackingVisualState.Active, nextArcGrab.ArcVisualStates[1]);
+            judge.Update(7250.0, 7.25, 1.0, false, false, Array.Empty<TouchContactSample>());
+
+            // 4. Cross-Arc Unlock: Blue (arc 2) and Red (arc 3) overlap at (0.5, 0.5) (dist < 2.00) ->
+            //    ONE single finger holds BOTH without RedConflict!
+            double midWx = ChartWorldCoordinates.ArcXToWorld(0.5);
+            double midWy = ChartWorldCoordinates.ArcYToWorld(0.5);
+            var crossHold = judge.Update(
+                8100.0, 8.10, 1.0, false, false,
+                new[] { new TouchContactSample(20, groundLane: null, skyWorldX: midWx, skyWorldY: midWy, isNewTouchDown: true) });
+            Assert.AreEqual(ArcTrackingVisualState.Active, crossHold.ArcVisualStates[2]);
+            Assert.AreEqual(ArcTrackingVisualState.Active, crossHold.ArcVisualStates[3]);
+
+            // 5. Gray Arc (color 3, arc 4) never locks or turns red even when touched with already-used finger
+            var grayHold = judge.Update(
+                10100.0, 10.10, 1.0, false, false,
+                new[] { new TouchContactSample(20, groundLane: null, skyWorldX: midWx, skyWorldY: midWy, isNewTouchDown: false) });
+            Assert.AreEqual(ArcTrackingVisualState.Active, grayHold.ArcVisualStates[4]);
         }
 
         [Test]

@@ -702,8 +702,9 @@ namespace ArcPractice.Gameplay3D
                 var (highColor, lowColor) = ArcColors.GetColor(arc.Color, ArcColors.NormalHigh, ArcColors.NormalLow);
                 if (isRedConflict)
                 {
-                    highColor = new Color(1.0f, 0.14f, 0.18f, 1f);
-                    lowColor = new Color(0.85f, 0.05f, 0.12f, 1f);
+                    // Exact Arc-mobile RenderArcNote (0x100890638) red tint: RGB(230, 50, 50)
+                    highColor = new Color(230f / 255f, 50f / 255f, 50f / 255f, 1f);
+                    lowColor = new Color(210f / 255f, 35f / 255f, 35f / 255f, 1f);
                 }
 
                 // Exact AffdataEdit ArcArcManager alpha + 5-frame flash + NonJudgingArcAlpha (0.65 for unheld multi-arc chains)
@@ -736,9 +737,9 @@ namespace ArcPractice.Gameplay3D
                     if (!isVoid)
                     {
                         Color curColor = Color.Lerp(lowColor, highColor, Mathf.Clamp01((float)curAy));
-                        // Only emit continuous particle_arc when actively judged (or non-noinput active)
-                        if (state == ArcTrackingVisualState.Active || state == ArcTrackingVisualState.RedConflict)
-                            _activeArcContacts.Add(new ActiveArcCursorContact(arc.Color, contactPos, curColor, isRedConflict));
+                        // Emit continuous particle_arc vortex only when actively held (not on red conflict / missed)
+                        if (state == ArcTrackingVisualState.Active)
+                            _activeArcContacts.Add(new ActiveArcCursorContact(arc.Color, contactPos, curColor, isRedConflict: false));
                         // Record for exact ArcCameraManager auto-tilt
                         ArcJudgePosLeft = Mathf.Max(ArcJudgePosLeft, -contactPos.x);
                         ArcJudgePosRight = Mathf.Max(ArcJudgePosRight, contactPos.x);

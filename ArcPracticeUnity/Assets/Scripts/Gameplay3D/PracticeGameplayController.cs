@@ -869,7 +869,9 @@ namespace ArcPractice.Gameplay3D
                 _speedConfig.PlaybackRate,
                 AutoPlay,
                 judgmentSuspended,
-                _touchBuffer);
+                _touchBuffer,
+                _cameraRig.CameraHitboxScale,
+                _cameraRig.SkyHeightScale);
 
             if (!judgmentSuspended)
                 _audioPlayer.PlayJudgmentTriggers(judgeResult.SoundTriggers, _skinManager, _songDirectory, _loader);
