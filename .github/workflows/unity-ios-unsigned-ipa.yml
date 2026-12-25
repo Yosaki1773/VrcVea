@@ -221,11 +221,15 @@ jobs:
           file "$UFW_BIN"
           lipo -info "$UFW_BIN" | grep -q "arm64"
 
+          UFW_SYMS_FILE="$BUILD_OUT/unityframework-exported-symbols.txt"
+          nm -gU "$UFW_BIN" > "$UFW_SYMS_FILE"
+
           for sym in arc_audio_render_ogg_to_float_wav arc_audio_extract_waveform_ogg arc_ios_pick_zip_file arc_ios_pick_folder arc_ios_pick_image_file; do
-            if nm -gU "$UFW_BIN" | grep -q "$sym"; then
+            if grep -Fq "$sym" "$UFW_SYMS_FILE"; then
               echo "  [Symbol OK] $sym"
             else
               echo "ERROR: Required native symbol '$sym' not exported in UnityFramework!"
+              grep -F "arc_" "$UFW_SYMS_FILE" || true
               exit 1
             fi
           done
