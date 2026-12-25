@@ -256,7 +256,7 @@ int32_t renderVarispeedSinc(
 
 } // namespace
 
-extern "C" int32_t arc_signalsmith_render_stream(
+extern "C" ARC_DSP_EXPORT int32_t arc_signalsmith_render_stream(
     int32_t sample_rate,
     int32_t channels,
     double playback_rate,
@@ -353,7 +353,7 @@ void writeU16LE(uint8_t *dst, uint16_t v) {
 
 } // namespace
 
-extern "C" int32_t arc_audio_render_ogg_to_float_wav(
+extern "C" ARC_DSP_EXPORT int32_t arc_audio_render_ogg_to_float_wav(
     const char *ogg_path,
     const char *wav_out_path,
     double playback_rate,
@@ -428,7 +428,7 @@ extern "C" int32_t arc_audio_render_ogg_to_float_wav(
     return rc;
 }
 
-extern "C" int32_t arc_audio_extract_waveform_ogg(
+extern "C" ARC_DSP_EXPORT int32_t arc_audio_extract_waveform_ogg(
     const char *ogg_path,
     int32_t audio_offset_ms,
     double chart_duration_ms,

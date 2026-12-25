@@ -14,7 +14,7 @@ namespace ArcPractice.UI
     /// Stage 4 full Song Select, 403x717 Vertical Pack Cover &amp; Category Manager,
     /// Global Background / Track Theme Override UI (with 6K replacement compatibility),
     /// strictly separated ZIP / Folder native pickers, Inbox scanner, single-step Undo,
-    /// and Sandbox path copy for iPadOS Files / Filza.
+    /// and Sandbox path copy for iPadOS Files / Filza — styled in Arcaea's 2x SDF crystal-glass visual language.
     /// </summary>
     public sealed class LibraryNavigationController : MonoBehaviour
     {
@@ -32,8 +32,11 @@ namespace ArcPractice.UI
         private readonly Dictionary<string, Texture2D> _coverTextureCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
 
         private GameObject _rootGo;
+        private RawImage _bgPhotoImage;
+        private AspectRatioFitter _bgPhotoFitter;
         private Font _cjkFont;
         private Font _titleFont;
+        private Font _numFont;
 
         private LibraryTab _activeTab = LibraryTab.SongSelect;
         private string _selectedCategoryId = "all";
@@ -43,10 +46,14 @@ namespace ArcPractice.UI
 
         private Text _statusBannerText;
         private Button _undoButton;
+        private Image _undoButtonImg;
         private Text _undoButtonText;
         private Image _tabSongImg;
         private Image _tabPackImg;
         private Image _tabThemeImg;
+        private Image _tabSongPip;
+        private Image _tabPackPip;
+        private Image _tabThemePip;
 
         private RectTransform _contentHost;
         private GameObject _modalRoot;
@@ -76,6 +83,7 @@ namespace ArcPractice.UI
 
             _cjkFont = _gameplay.Hud.CjkFallbackFont;
             _titleFont = _gameplay.Hud.TitleFont;
+            _numFont = Resources.Load<Font>("Fonts/Exo-SemiBold") ?? Resources.Load<Font>("Fonts/Exo-Regular") ?? _titleFont ?? _cjkFont;
             BuildUi(_gameplay.Hud.HudCanvas.transform);
             _rootGo.SetActive(false);
         }
@@ -84,6 +92,7 @@ namespace ArcPractice.UI
         {
             if (_rootGo == null) return;
             _gameplay.EnterLibraryIdleMode();
+            RefreshBackgroundTexture();
             _rootGo.SetActive(true);
             _rootGo.transform.SetAsLastSibling();
             RefreshCurrentTab();
@@ -156,8 +165,18 @@ namespace ArcPractice.UI
                 var refDoc = SonglistDocument.Parse(File.ReadAllBytes(wsSonglist));
                 var byId = new Dictionary<string, SongEntry>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < refDoc.Songs.Count; i++)
-                    if (!string.IsNullOrEmpty(refDoc.Songs[i].Id))
-                        byId[refDoc.Songs[i].Id] = refDoc.Songs[i];
+                {
+                    var entry = refDoc.Songs[i];
+                    if (string.IsNullOrEmpty(entry.Id)) continue;
+                    byId[entry.Id] = entry;
+                    // Also index normalized suffix (e.g. "epilogue_callimakarma" -> "callimakarma", "tastify" -> "testify")
+                    int us = entry.Id.IndexOf('_');
+                    if (us > 0 && us + 1 < entry.Id.Length)
+                    {
+                        string suffix = entry.Id.Substring(us + 1);
+                        if (!byId.ContainsKey(suffix)) byId[suffix] = entry;
+                    }
+                }
 
                 bool changed = false;
                 for (int i = 0; i < _repository.Songlist.Songs.Count; i++)
@@ -165,7 +184,9 @@ namespace ArcPractice.UI
                     var s = _repository.Songlist.Songs[i];
                     if (s == null || !string.Equals(s.Artist, "Unknown Artist", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    if (!byId.TryGetValue(s.Id, out var meta)) continue;
+
+                    SongEntry meta = FindMatchingSongMetadata(s.Id, byId);
+                    if (meta == null) continue;
 
                     s.TitleLocalized = new Dictionary<string, string>(meta.TitleLocalized, StringComparer.Ordinal);
                     s.Artist = meta.Artist;
@@ -187,6 +208,22 @@ namespace ArcPractice.UI
             catch { }
         }
 
+        private static SongEntry FindMatchingSongMetadata(string songId, Dictionary<string, SongEntry> byId)
+        {
+            if (string.IsNullOrEmpty(songId)) return null;
+            if (byId.TryGetValue(songId, out var direct)) return direct;
+
+            int us = songId.IndexOf('_');
+            if (us > 0 && us + 1 < songId.Length)
+            {
+                string suffix = songId.Substring(us + 1);
+                if (byId.TryGetValue(suffix, out var bySuffix)) return bySuffix;
+                if (string.Equals(suffix, "testify", StringComparison.OrdinalIgnoreCase) && byId.TryGetValue("tastify", out var byTastify))
+                    return byTastify;
+            }
+            return null;
+        }
+
         private HashSet<string> CollectBundledBackgroundNames()
         {
             var set = new HashSet<string>(ZipChartImporter.DefaultBuiltInBackgrounds, StringComparer.OrdinalIgnoreCase);
@@ -206,80 +243,159 @@ namespace ArcPractice.UI
             return set;
         }
 
+        private void RefreshBackgroundTexture()
+        {
+            if (_bgPhotoImage == null || _gameplay == null || _gameplay.SkinManager == null) return;
+            string bgPath = _gameplay.SkinManager.AssetPath("img/1080/bg_select_dark.jpg")
+                ?? _gameplay.SkinManager.AssetPath("img/1080/bg_select_light.jpg")
+                ?? _gameplay.SkinManager.AssetPath("img/bg/1080/base_conflict.jpg");
+            var tex = !string.IsNullOrEmpty(bgPath)
+                ? _gameplay.TextureLoader.LoadTexture(bgPath, TextureWrapMode.Clamp, false)
+                : null;
+            if (tex != null)
+            {
+                _bgPhotoImage.texture = tex;
+                _bgPhotoImage.color = new Color(0.55f, 0.52f, 0.68f, 1f);
+                if (_bgPhotoFitter != null && tex.height > 0)
+                    _bgPhotoFitter.aspectRatio = (float)tex.width / tex.height;
+            }
+        }
+
         private void BuildUi(Transform canvasRoot)
         {
             var rootRect = CreateRect(canvasRoot, "LibraryNavigationRoot", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _rootGo = rootRect.gameObject;
-            var bg = _rootGo.AddComponent<Image>();
-            bg.color = new Color(0.08f, 0.07f, 0.14f, 0.97f);
-            bg.raycastTarget = true;
 
-            // Top Header Bar
-            var header = CreateRect(rootRect, "TopHeader", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 64f));
-            header.gameObject.AddComponent<Image>().color = new Color(0.13f, 0.10f, 0.22f, 0.98f);
+            // Authentic Arcaea crystal dark atmospheric background (bg_select_dark.jpg + frosted violet veil)
+            var bgMask = CreateRect(rootRect, "LibraryBgMask", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            bgMask.gameObject.AddComponent<RectMask2D>();
+            var bgPhotoRect = CreateRect(bgMask, "LibraryBgPhoto", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            _bgPhotoImage = bgPhotoRect.gameObject.AddComponent<RawImage>();
+            _bgPhotoImage.color = new Color(0.08f, 0.07f, 0.14f, 1f);
+            _bgPhotoImage.raycastTarget = true;
+            _bgPhotoFitter = bgPhotoRect.gameObject.AddComponent<AspectRatioFitter>();
+            _bgPhotoFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            _bgPhotoFitter.aspectRatio = 16f / 9f;
 
-            var brand = CreateText(header, "Brand", "ARC PRACTICE  曲库中心", _titleFont, 24, TextAnchor.MiddleLeft, Color.white);
-            SetAnchored(brand.rectTransform, 0f, 0.5f, 0f, 0.5f, 24f, 0f, 290f, 44f);
+            var veil = CreateRect(rootRect, "CrystalVeil", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            var veilImg = veil.gameObject.AddComponent<Image>();
+            veilImg.color = new Color(0.07f, 0.06f, 0.13f, 0.72f);
+            veilImg.raycastTarget = false;
 
-            // Navigation Tabs
-            _tabSongImg = CreateToolbarButton(header, "选曲游玩", new Vector2(320f, 0f), new Vector2(118f, 40f), () => SwitchTab(LibraryTab.SongSelect));
-            _tabPackImg = CreateToolbarButton(header, "曲包封面", new Vector2(446f, 0f), new Vector2(118f, 40f), () => SwitchTab(LibraryTab.PackManager));
-            _tabThemeImg = CreateToolbarButton(header, "主题替换", new Vector2(572f, 0f), new Vector2(118f, 40f), () => SwitchTab(LibraryTab.ThemeOverrides));
+            // Top Crystal Header Bar (responsive: left brand + tabs, right action chips)
+            var header = CreateRect(rootRect, "TopHeader", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 66f));
+            var headerBg = header.gameObject.AddComponent<Image>();
+            headerBg.color = new Color(0.11f, 0.09f, 0.20f, 0.92f);
+            var headerRule = CreateRect(header, "BottomRule", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.5f));
+            headerRule.gameObject.AddComponent<Image>().color = new Color(0.84f, 0.80f, 0.98f, 0.45f);
 
-            // Right Action Buttons (strictly separated ZIP vs Folder pickers + Inbox + Undo + Copy Sandbox Path)
-            CreateToolbarButton(header, "导入 ZIP", new Vector2(716f, 0f), new Vector2(88f, 38f), OnImportZipClicked);
-            CreateToolbarButton(header, "导入文件夹", new Vector2(810f, 0f), new Vector2(102f, 38f), OnImportFolderClicked);
-            CreateToolbarButton(header, "扫描 Inbox", new Vector2(918f, 0f), new Vector2(98f, 38f), OnScanInboxClicked);
+            // Brand emblem with cyan diamond pip
+            var brandPip = CreateRect(header, "BrandPip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(22f, 0f), new Vector2(12f, 12f));
+            var brandPipImg = brandPip.gameObject.AddComponent<Image>();
+            brandPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            brandPipImg.color = new Color(0.68f, 0.92f, 1f, 1f);
 
-            var undoRect = CreateRect(header, "UndoBtn", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(1022f, 0f), new Vector2(82f, 38f));
-            undoRect.gameObject.AddComponent<Image>().color = new Color(0.28f, 0.22f, 0.42f, 0.95f);
+            var brand = CreateText(header, "Brand", "ARC PRACTICE", _numFont, 20, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(brand);
+            SetAnchored(brand.rectTransform, 0f, 0.5f, 0f, 0.5f, 36f, 9f, 180f, 30f);
+
+            var brandSub = CreateText(header, "BrandSub", "曲库中心", _cjkFont, 12, TextAnchor.MiddleLeft, new Color(0.76f, 0.82f, 0.98f, 0.88f));
+            SetAnchored(brandSub.rectTransform, 0f, 0.5f, 0f, 0.5f, 36f, -13f, 140f, 22f);
+
+            // Left-Anchored Navigation Tabs
+            var tabsGroup = CreateRect(header, "TabsGroup", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(214f, 0f), new Vector2(360f, 44f));
+            var tabsHlg = tabsGroup.gameObject.AddComponent<HorizontalLayoutGroup>();
+            tabsHlg.spacing = 8f;
+            tabsHlg.childControlWidth = false;
+            tabsHlg.childControlHeight = false;
+            tabsHlg.childAlignment = TextAnchor.MiddleLeft;
+
+            CreateNavTabButton(tabsGroup, "选曲游玩", 112f, out _tabSongImg, out _tabSongPip, () => SwitchTab(LibraryTab.SongSelect));
+            CreateNavTabButton(tabsGroup, "曲包封面", 112f, out _tabPackImg, out _tabPackPip, () => SwitchTab(LibraryTab.PackManager));
+            CreateNavTabButton(tabsGroup, "主题替换", 112f, out _tabThemeImg, out _tabThemePip, () => SwitchTab(LibraryTab.ThemeOverrides));
+
+            // Right-Anchored Action Chips (responsive on 4:3 iPad & 16:9 / 19.5:9!)
+            var actionsGroup = CreateRect(header, "ActionsGroup", new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(616f, 42f));
+            var actHlg = actionsGroup.gameObject.AddComponent<HorizontalLayoutGroup>();
+            actHlg.spacing = 6f;
+            actHlg.childControlWidth = false;
+            actHlg.childControlHeight = false;
+            actHlg.childAlignment = TextAnchor.MiddleRight;
+
+            CreateToolbarChip(actionsGroup, "导入 ZIP", 88f, false, OnImportZipClicked);
+            CreateToolbarChip(actionsGroup, "导入文件夹", 98f, false, OnImportFolderClicked);
+            CreateToolbarChip(actionsGroup, "扫描 Inbox", 96f, false, OnScanInboxClicked);
+
+            var undoRect = CreateRect(actionsGroup, "UndoBtn", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(72f, 38f));
+            _undoButtonImg = undoRect.gameObject.AddComponent<Image>();
+            _undoButtonImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+            _undoButtonImg.type = Image.Type.Sliced;
             _undoButton = undoRect.gameObject.AddComponent<Button>();
             _undoButton.onClick.AddListener(OnUndoClicked);
-            _undoButtonText = CreateText(undoRect, "Label", "撤销", _cjkFont, 15, TextAnchor.MiddleCenter, Color.white);
+            _undoButtonText = CreateText(undoRect, "Label", "撤销", _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(_undoButtonText);
             StretchFull(_undoButtonText.rectTransform);
 
-            CreateToolbarButton(header, "复制路径", new Vector2(1110f, 0f), new Vector2(82f, 38f), OnCopySandboxPath);
-            CreateToolbarButton(header, "返回游玩", new Vector2(1198f, 0f), new Vector2(72f, 38f), CloseLibraryAndResumeGameplay);
+            CreateToolbarChip(actionsGroup, "复制路径", 84f, false, OnCopySandboxPath);
+            CreateToolbarChip(actionsGroup, "返回游玩", 92f, true, CloseLibraryAndResumeGameplay);
 
-            // Status / Feedback Strip
-            var statusBar = CreateRect(rootRect, "StatusStrip", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -64f), new Vector2(0f, 30f));
-            statusBar.gameObject.AddComponent<Image>().color = new Color(0.10f, 0.08f, 0.18f, 0.95f);
-            _statusBannerText = CreateText(statusBar, "StatusText", "就绪 · 可导入 ZIP / 文件夹、管理 403×717 竖版曲包封面或全局替换背景与轨道", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.84f, 0.88f, 0.98f, 0.92f));
-            SetAnchored(_statusBannerText.rectTransform, 0f, 0.5f, 0f, 0.5f, 24f, 0f, 1220f, 26f);
+            // Translucent Status Feedback Ribbon
+            var statusBar = CreateRect(rootRect, "StatusStrip", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -66f), new Vector2(0f, 32f));
+            statusBar.gameObject.AddComponent<Image>().color = new Color(0.08f, 0.06f, 0.16f, 0.78f);
+            var statusPip = CreateRect(statusBar, "StatusPip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(22f, 0f), new Vector2(7f, 7f));
+            var statusPipImg = statusPip.gameObject.AddComponent<Image>();
+            statusPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            statusPipImg.color = new Color(0.70f, 0.88f, 1f, 0.90f);
+
+            _statusBannerText = CreateText(statusBar, "StatusText", "就绪 · 可导入 ZIP / 文件夹、管理 403×717 竖版曲包封面或全局替换背景与轨道", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.86f, 0.90f, 0.98f, 0.94f));
+            _statusBannerText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            _statusBannerText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            _statusBannerText.rectTransform.offsetMin = new Vector2(34f, 0f);
+            _statusBannerText.rectTransform.offsetMax = new Vector2(-20f, 0f);
 
             // Dynamic Content Area
             _contentHost = CreateRect(rootRect, "ContentHost", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _contentHost.offsetMin = new Vector2(16f, 14f);
-            _contentHost.offsetMax = new Vector2(-16f, -102f);
+            _contentHost.offsetMax = new Vector2(-16f, -106f);
 
             BuildTextInputModal(rootRect);
+            RefreshBackgroundTexture();
         }
 
         private void BuildTextInputModal(Transform parent)
         {
             var modal = CreateRect(parent, "InputModal", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _modalRoot = modal.gameObject;
-            modal.gameObject.AddComponent<Image>().color = new Color(0.03f, 0.02f, 0.06f, 0.72f);
+            modal.gameObject.AddComponent<Image>().color = new Color(0.03f, 0.02f, 0.08f, 0.68f);
 
-            var box = CreateRect(modal, "Box", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(460f, 200f));
-            box.gameObject.AddComponent<Image>().color = new Color(0.15f, 0.12f, 0.26f, 0.98f);
-            box.gameObject.AddComponent<Outline>().effectColor = new Color(0.82f, 0.74f, 0.98f, 0.75f);
+            var box = CreateRect(modal, "Box", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(490f, 224f));
+            var boxImg = box.gameObject.AddComponent<Image>();
+            boxImg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            boxImg.type = Image.Type.Sliced;
 
-            _modalTitleText = CreateText(box, "Title", "新建名称", _cjkFont, 20, TextAnchor.MiddleCenter, Color.white);
-            SetAnchored(_modalTitleText.rectTransform, 0.5f, 1f, 0.5f, 1f, 0f, -18f, 420f, 32f);
+            var mHead = CreateRect(box, "ModalHeader", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -2f), new Vector2(-4f, 48f));
+            var mHeadImg = mHead.gameObject.AddComponent<Image>();
+            mHeadImg.sprite = HexagonUiFactory.GetHeaderBarSprite();
+            mHeadImg.type = Image.Type.Sliced;
 
-            var inRect = CreateRect(box, "Input", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 6f), new Vector2(380f, 42f));
-            inRect.gameObject.AddComponent<Image>().color = new Color(0.08f, 0.06f, 0.14f, 1f);
+            _modalTitleText = CreateText(mHead, "Title", "新建名称", _cjkFont, 19, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(_modalTitleText);
+            StretchFull(_modalTitleText.rectTransform);
+
+            var inRect = CreateRect(box, "Input", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 4f), new Vector2(410f, 44f));
+            var inBg = inRect.gameObject.AddComponent<Image>();
+            inBg.sprite = HexagonUiFactory.GetInputFieldSprite();
+            inBg.type = Image.Type.Sliced;
             var inTxt = CreateText(inRect, "Text", "", _cjkFont, 17, TextAnchor.MiddleLeft, Color.white);
             inTxt.rectTransform.anchorMin = Vector2.zero;
             inTxt.rectTransform.anchorMax = Vector2.one;
-            inTxt.rectTransform.offsetMin = new Vector2(10f, 0f);
-            inTxt.rectTransform.offsetMax = new Vector2(-10f, 0f);
+            inTxt.rectTransform.offsetMin = new Vector2(14f, 0f);
+            inTxt.rectTransform.offsetMax = new Vector2(-14f, 0f);
             _modalInput = inRect.gameObject.AddComponent<InputField>();
             _modalInput.textComponent = inTxt;
 
-            CreateSimpleButton(box, "取消", new Vector2(130f, -158f), new Vector2(120f, 38f), () => _modalRoot.SetActive(false));
-            CreateSimpleButton(box, "确定", new Vector2(280f, -158f), new Vector2(120f, 38f), () =>
+            CreateHexActionButton(box, "取消", new Vector2(-106f, -72f), new Vector2(176f, 46f), false, () => _modalRoot.SetActive(false));
+            CreateHexActionButton(box, "确定", new Vector2(106f, -72f), new Vector2(176f, 46f), true, () =>
             {
                 string val = _modalInput.text?.Trim();
                 _modalRoot.SetActive(false);
@@ -305,14 +421,13 @@ namespace ArcPractice.UI
             for (int i = _contentHost.childCount - 1; i >= 0; i--)
                 Destroy(_contentHost.GetChild(i).gameObject);
 
-            Color activeTabCol = new Color(0.42f, 0.32f, 0.64f, 1f);
-            Color idleTabCol = new Color(0.22f, 0.18f, 0.34f, 0.92f);
-            _tabSongImg.color = _activeTab == LibraryTab.SongSelect ? activeTabCol : idleTabCol;
-            _tabPackImg.color = _activeTab == LibraryTab.PackManager ? activeTabCol : idleTabCol;
-            _tabThemeImg.color = _activeTab == LibraryTab.ThemeOverrides ? activeTabCol : idleTabCol;
+            ApplyTabVisual(_tabSongImg, _tabSongPip, _activeTab == LibraryTab.SongSelect);
+            ApplyTabVisual(_tabPackImg, _tabPackPip, _activeTab == LibraryTab.PackManager);
+            ApplyTabVisual(_tabThemeImg, _tabThemePip, _activeTab == LibraryTab.ThemeOverrides);
 
             _undoButton.interactable = _repository.CanUndoLastChange;
-            _undoButtonText.color = _repository.CanUndoLastChange ? Color.white : new Color(0.6f, 0.6f, 0.7f, 0.6f);
+            _undoButtonImg.color = _repository.CanUndoLastChange ? Color.white : new Color(0.65f, 0.65f, 0.72f, 0.50f);
+            _undoButtonText.color = _repository.CanUndoLastChange ? Color.white : new Color(0.68f, 0.68f, 0.78f, 0.55f);
 
             switch (_activeTab)
             {
@@ -328,28 +443,31 @@ namespace ArcPractice.UI
             }
         }
 
+        private static void ApplyTabVisual(Image bg, Image pip, bool active)
+        {
+            if (bg != null) bg.sprite = active ? HexagonUiFactory.GetMiniChipActiveSprite() : HexagonUiFactory.GetMiniChipSprite();
+            if (pip != null) pip.color = active ? new Color(0.68f, 0.95f, 1f, 1f) : new Color(0.70f, 0.66f, 0.86f, 0.35f);
+        }
+
         // MARK: - Tab 1: Song Select
 
         private void RenderSongSelectTab()
         {
-            // Left Sidebar: Pack Filter
-            var sidebar = CreateScrollList(_contentHost, "PackSidebar", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(236f, 0f), out var sideContent);
-            sidebar.GetComponent<Image>().color = new Color(0.11f, 0.09f, 0.20f, 0.92f);
+            // Left Sidebar: Chamfered Crystal Pack Filter
+            CreateCrystalScrollList(_contentHost, "PackSidebar", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(246f, 0f), out var sideContent);
 
-            AddSidebarRow(sideContent, $"全部歌曲 ({_repository.Songlist.Songs.Count})", _selectedPackId == "all", () => { _selectedPackId = "all"; RefreshCurrentTab(); });
+            AddSidebarSectionLabel(sideContent, "PACKS  曲包筛选");
+            AddSidebarRow(sideContent, "全部歌曲", _repository.Songlist.Songs.Count.ToString(), _selectedPackId == "all", () => { _selectedPackId = "all"; RefreshCurrentTab(); });
             for (int i = 0; i < _repository.Packlist.Packs.Count; i++)
             {
                 var p = _repository.Packlist.Packs[i];
-                int count = 0;
-                for (int s = 0; s < _repository.Songlist.Songs.Count; s++)
-                    if (string.Equals(_repository.Songlist.Songs[s].Set, p.Id, StringComparison.OrdinalIgnoreCase)) count++;
+                int count = CountSongsInPack(p.Id);
                 string pid = p.Id;
-                AddSidebarRow(sideContent, $"{p.DisplayName} ({count})", _selectedPackId == pid, () => { _selectedPackId = pid; RefreshCurrentTab(); });
+                AddSidebarRow(sideContent, p.DisplayName, count.ToString(), _selectedPackId == pid, () => { _selectedPackId = pid; RefreshCurrentTab(); });
             }
 
-            // Right Main Scrollable Song List
-            var mainScroll = CreateScrollList(_contentHost, "SongListScroll", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(248f, 0f), Vector2.zero, out var songContent);
-            mainScroll.GetComponent<Image>().color = new Color(0.10f, 0.08f, 0.17f, 0.80f);
+            // Right Main Scrollable Crystal Song Cards
+            CreateCrystalScrollList(_contentHost, "SongListScroll", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(258f, 0f), Vector2.zero, out var songContent);
 
             int shown = 0;
             for (int i = 0; i < _repository.Songlist.Songs.Count; i++)
@@ -363,10 +481,18 @@ namespace ArcPractice.UI
 
             if (shown == 0)
             {
-                var empty = CreateText(songContent, "EmptyHint", "当前曲包暂无谱面 · 可点击顶部「导入 ZIP」「导入文件夹」或「扫描 Inbox」导入", _cjkFont, 17, TextAnchor.MiddleCenter, new Color(0.75f, 0.74f, 0.86f, 0.9f));
+                var empty = CreateText(songContent, "EmptyHint", "当前曲包暂无谱面 · 可点击顶部「导入 ZIP」「导入文件夹」或「扫描 Inbox」导入", _cjkFont, 17, TextAnchor.MiddleCenter, new Color(0.80f, 0.80f, 0.92f, 0.92f));
                 var le = empty.gameObject.AddComponent<LayoutElement>();
-                le.preferredHeight = 90f;
+                le.preferredHeight = 96f;
             }
+        }
+
+        private int CountSongsInPack(string packId)
+        {
+            int count = 0;
+            for (int s = 0; s < _repository.Songlist.Songs.Count; s++)
+                if (string.Equals(_repository.Songlist.Songs[s].Set, packId, StringComparison.OrdinalIgnoreCase)) count++;
+            return count;
         }
 
         private void BuildSongCardRow(Transform parent, SongEntry song)
@@ -374,28 +500,47 @@ namespace ArcPractice.UI
             var rowGo = new GameObject("Song_" + song.Id);
             rowGo.transform.SetParent(parent, false);
             var rowBg = rowGo.AddComponent<Image>();
-            rowBg.color = new Color(0.16f, 0.13f, 0.27f, 0.92f);
-            rowGo.AddComponent<Outline>().effectColor = new Color(0.72f, 0.65f, 0.90f, 0.35f);
+            rowBg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            rowBg.type = Image.Type.Sliced;
+            rowBg.color = new Color(0.95f, 0.92f, 1f, 0.90f);
             var le = rowGo.AddComponent<LayoutElement>();
-            le.preferredHeight = 96f;
+            le.preferredHeight = 104f;
             le.flexibleWidth = 1f;
 
+            // Left side-theme accent bar (Light cyan / Conflict purple / Colorless ice-white)
+            var side = ChartVisualSideExtensions.Resolve(song.Side, song.Bg);
+            Color sideColor = side switch
+            {
+                ChartVisualSide.Conflict => new Color(0.76f, 0.36f, 0.88f, 0.95f),
+                ChartVisualSide.Colorless => new Color(0.88f, 0.92f, 1.00f, 0.95f),
+                ChartVisualSide.Lephon => new Color(0.88f, 0.30f, 0.44f, 0.95f),
+                _ => new Color(0.42f, 0.82f, 0.96f, 0.95f)
+            };
+            var sideBar = CreateRect(rowGo.transform, "SideAccent", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(4f, -24f));
+            sideBar.gameObject.AddComponent<Image>().color = sideColor;
+
+            // Framed Jacket with crisp border
             string songDir = _repository.GetSongDirectory(song.Id);
             string jacketPath = Path.Combine(songDir, "1080_base.jpg");
             if (!File.Exists(jacketPath)) jacketPath = Path.Combine(songDir, "base.jpg");
 
-            var jRect = CreateRect(rowGo.transform, "Jacket", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(12f, 0f), new Vector2(76f, 76f));
+            var jFrame = CreateRect(rowGo.transform, "JacketFrame", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 0f), new Vector2(82f, 82f));
+            jFrame.gameObject.AddComponent<Image>().color = new Color(0.86f, 0.84f, 0.98f, 0.45f);
+            var jRect = CreateRect(jFrame, "Jacket", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-3f, -3f));
             var jImg = jRect.gameObject.AddComponent<RawImage>();
             jImg.texture = _gameplay.TextureLoader.LoadTexture(jacketPath, TextureWrapMode.Clamp, false) ?? _gameplay.TextureLoader.WhiteFallback;
 
-            var titleTxt = CreateText(rowGo.transform, "Title", song.DisplayTitle, _titleFont, 20, TextAnchor.MiddleLeft, Color.white);
-            SetAnchored(titleTxt.rectTransform, 0f, 1f, 0f, 1f, 102f, -12f, 440f, 28f);
+            // Title & Metadata
+            var titleTxt = CreateText(rowGo.transform, "Title", song.DisplayTitle, SelectFontForLabel(_titleFont, song.DisplayTitle, _cjkFont), 20, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(titleTxt);
+            SetAnchored(titleTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -10f, 540f, 32f);
 
-            var artistTxt = CreateText(rowGo.transform, "Artist", $"{song.Artist}   ·   BPM {song.Bpm}   ·   ID: {song.Id}", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.80f, 0.80f, 0.92f, 0.88f));
-            SetAnchored(artistTxt.rectTransform, 0f, 1f, 0f, 1f, 102f, -42f, 480f, 22f);
+            string sideTag = side switch { ChartVisualSide.Conflict => "Conflict", ChartVisualSide.Colorless => "Colorless", ChartVisualSide.Lephon => "Lephon", _ => "Light" };
+            var artistTxt = CreateText(rowGo.transform, "Artist", $"{song.Artist}   ·   BPM {song.Bpm}   ·   {sideTag}", _cjkFont, 13, TextAnchor.MiddleLeft, new Color(0.82f, 0.84f, 0.95f, 0.90f));
+            SetAnchored(artistTxt.rectTransform, 0f, 1f, 0f, 1f, 114f, -42f, 560f, 24f);
 
-            // Difficulty play pills (click any difficulty to launch straight into 3D gameplay!)
-            float pillX = 102f;
+            // Chamfered Crystal Difficulty Launch Pills
+            float pillX = 114f;
             if (song.Difficulties != null)
             {
                 for (int d = 0; d < song.Difficulties.Count; d++)
@@ -407,29 +552,45 @@ namespace ArcPractice.UI
                     string tag = cls switch { 0 => "PST", 1 => "PRS", 2 => "FTR", 3 => "BYD", 4 => "ETR", _ => "FTR" };
                     Color pillCol = cls switch
                     {
-                        0 => new Color(0.16f, 0.54f, 0.68f, 0.95f),
-                        1 => new Color(0.24f, 0.58f, 0.34f, 0.95f),
-                        2 => new Color(0.46f, 0.24f, 0.58f, 0.95f),
-                        3 => new Color(0.68f, 0.16f, 0.24f, 0.95f),
-                        4 => new Color(0.32f, 0.26f, 0.64f, 0.95f),
-                        _ => new Color(0.46f, 0.24f, 0.58f, 0.95f)
+                        0 => new Color(0.24f, 0.72f, 0.90f, 0.96f),
+                        1 => new Color(0.32f, 0.76f, 0.48f, 0.96f),
+                        2 => new Color(0.64f, 0.34f, 0.80f, 0.96f),
+                        3 => new Color(0.84f, 0.24f, 0.36f, 0.96f),
+                        4 => new Color(0.46f, 0.40f, 0.84f, 0.96f),
+                        _ => new Color(0.64f, 0.34f, 0.80f, 0.96f)
                     };
                     string plus = diff.RatingPlus == true ? "+" : "";
-                    var pRect = CreateRect(rowGo.transform, $"Diff_{cls}", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(pillX, 8f), new Vector2(96f, 28f));
-                    pRect.gameObject.AddComponent<Image>().color = pillCol;
+                    var pRect = CreateRect(rowGo.transform, $"Diff_{cls}", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(pillX, 11f), new Vector2(104f, 30f));
+                    var pImg = pRect.gameObject.AddComponent<Image>();
+                    pImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+                    pImg.type = Image.Type.Sliced;
+                    pImg.color = pillCol;
                     var pBtn = pRect.gameObject.AddComponent<Button>();
                     var capturedSong = song;
                     pBtn.onClick.AddListener(() => LaunchSong(capturedSong, cls, songDir));
-                    var pTxt = CreateText(pRect, "Txt", $"▶ {tag} {diff.Rating}{plus}", _cjkFont, 13, TextAnchor.MiddleCenter, Color.white);
-                    StretchFull(pTxt.rectTransform);
-                    pillX += 104f;
+
+                    var dPip = CreateRect(pRect, "Pip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(14f, 0f), new Vector2(7f, 7f));
+                    var dPipImg = dPip.gameObject.AddComponent<Image>();
+                    dPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+                    dPipImg.color = Color.white;
+
+                    var pTxt = CreateText(pRect, "Txt", $"{tag} {diff.Rating}{plus}", _numFont, 14, TextAnchor.MiddleCenter, Color.white);
+                    AddShadow(pTxt);
+                    pTxt.rectTransform.anchorMin = Vector2.zero;
+                    pTxt.rectTransform.anchorMax = Vector2.one;
+                    pTxt.rectTransform.offsetMin = new Vector2(14f, 0f);
+                    pTxt.rectTransform.offsetMax = new Vector2(-4f, 0f);
+                    pillX += 110f;
                 }
             }
 
-            // Right-side Move Pack & Delete Song buttons
+            // Right-side Delete crystal chip
             string songId = song.Id;
-            var delRect = CreateRect(rowGo.transform, "DelSong", new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-14f, 0f), new Vector2(66f, 34f));
-            delRect.gameObject.AddComponent<Image>().color = new Color(0.46f, 0.16f, 0.22f, 0.90f);
+            var delRect = CreateRect(rowGo.transform, "DelSong", new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(68f, 34f));
+            var delImg = delRect.gameObject.AddComponent<Image>();
+            delImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+            delImg.type = Image.Type.Sliced;
+            delImg.color = new Color(0.85f, 0.36f, 0.44f, 0.90f);
             delRect.gameObject.AddComponent<Button>().onClick.AddListener(() =>
             {
                 try
@@ -441,6 +602,7 @@ namespace ArcPractice.UI
                 catch (Exception ex) { SetStatus("删除失败：" + ex.Message); }
             });
             var delTxt = CreateText(delRect, "T", "删除", _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(delTxt);
             StretchFull(delTxt.rectTransform);
         }
 
@@ -454,11 +616,11 @@ namespace ArcPractice.UI
 
         private void RenderPackManagerTab()
         {
-            // Left Sidebar: Categories
-            var sidebar = CreateScrollList(_contentHost, "CategorySidebar", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(226f, 0f), out var sideContent);
-            sidebar.GetComponent<Image>().color = new Color(0.11f, 0.09f, 0.20f, 0.92f);
+            // Left Sidebar: Categories & Create Actions
+            CreateCrystalScrollList(_contentHost, "CategorySidebar", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(238f, 0f), out var sideContent);
 
-            AddSidebarRow(sideContent, "＋ 新建分类", false, () =>
+            AddSidebarSectionLabel(sideContent, "MANAGE  新建管理");
+            AddSidebarActionChip(sideContent, "＋ 新建分类", () =>
             {
                 ShowTextPrompt("新建曲包分类名称", "", name =>
                 {
@@ -474,7 +636,7 @@ namespace ArcPractice.UI
                 });
             });
 
-            AddSidebarRow(sideContent, "＋ 新建曲包 (403×717)", false, () =>
+            AddSidebarActionChip(sideContent, "＋ 新建曲包 (403×717)", () =>
             {
                 ShowTextPrompt("新建曲包名称", "", name =>
                 {
@@ -492,17 +654,20 @@ namespace ArcPractice.UI
                 });
             });
 
-            AddSidebarRow(sideContent, "全部分类", _selectedCategoryId == "all", () => { _selectedCategoryId = "all"; RefreshCurrentTab(); });
+            AddSidebarSectionLabel(sideContent, "CATEGORIES  分类筛选");
+            AddSidebarRow(sideContent, "全部分类", _repository.Packlist.Packs.Count.ToString(), _selectedCategoryId == "all", () => { _selectedCategoryId = "all"; RefreshCurrentTab(); });
             for (int i = 0; i < _repository.Packlist.Categories.Count; i++)
             {
                 var cat = _repository.Packlist.Categories[i];
                 string cid = cat.Id;
-                AddSidebarRow(sideContent, cat.Title, _selectedCategoryId == cid, () => { _selectedCategoryId = cid; RefreshCurrentTab(); });
+                int pCount = 0;
+                for (int p = 0; p < _repository.Packlist.Packs.Count; p++)
+                    if (string.Equals(_repository.Packlist.Packs[p].Category, cid, StringComparison.OrdinalIgnoreCase)) pCount++;
+                AddSidebarRow(sideContent, cat.Title, pCount.ToString(), _selectedCategoryId == cid, () => { _selectedCategoryId = cid; RefreshCurrentTab(); });
             }
 
-            // Right Area: 403x717 Vertical Pack Cover Grid
-            var mainArea = CreateScrollGrid(_contentHost, "PackCoverGrid", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(238f, 0f), Vector2.zero, new Vector2(174f, 342f), out var gridContent);
-            mainArea.GetComponent<Image>().color = new Color(0.10f, 0.08f, 0.17f, 0.80f);
+            // Right Area: 403x717 Vertical Pack Cover Crystal Showcase Grid
+            CreateCrystalScrollGrid(_contentHost, "PackCoverGrid", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(250f, 0f), Vector2.zero, new Vector2(188f, 368f), out var gridContent);
 
             for (int i = 0; i < _repository.Packlist.Packs.Count; i++)
             {
@@ -517,30 +682,61 @@ namespace ArcPractice.UI
         {
             var cardGo = new GameObject("PackCard_" + pack.Id);
             cardGo.transform.SetParent(parent, false);
-            cardGo.AddComponent<Image>().color = new Color(0.16f, 0.13f, 0.27f, 0.94f);
-            cardGo.AddComponent<Outline>().effectColor = new Color(0.76f, 0.68f, 0.94f, 0.45f);
+            var cardBg = cardGo.AddComponent<Image>();
+            cardBg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            cardBg.type = Image.Type.Sliced;
 
-            // Exact 403:717 vertical aspect cover (154 x 274)
-            var covRect = CreateRect(cardGo.transform, "Cover", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -8f), new Vector2(148f, 263f));
+            // Exact 403:717 vertical aspect cover (160 x 284) inside framed crystal border; click cover to view pack songs!
+            var covFrame = CreateRect(cardGo.transform, "CoverFrame", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -10f), new Vector2(164f, 288f));
+            covFrame.gameObject.AddComponent<Image>().color = new Color(0.88f, 0.85f, 1f, 0.36f);
+
+            var covRect = CreateRect(covFrame, "Cover", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-3f, -3f));
             var covImg = covRect.gameObject.AddComponent<RawImage>();
             covImg.texture = LoadPackCoverTexture(pack);
 
-            var title = CreateText(cardGo.transform, "Name", pack.DisplayName, _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
-            SetAnchored(title.rectTransform, 0.5f, 0f, 0.5f, 0f, 0f, 40f, 162f, 24f);
-
             string pid = pack.Id;
-            // Replace Cover (EXIF + Aspect-Fill 403x717) button
-            var repRect = CreateRect(cardGo.transform, "ReplaceCover", new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(8f, 8f), new Vector2(96f, 26f));
-            repRect.gameObject.AddComponent<Image>().color = new Color(0.32f, 0.24f, 0.52f, 0.95f);
+            covRect.gameObject.AddComponent<Button>().onClick.AddListener(() =>
+            {
+                _selectedPackId = pid;
+                SwitchTab(LibraryTab.SongSelect);
+            });
+
+            // Top-right song count pill overlaid cleanly on cover
+            int songCount = CountSongsInPack(pid);
+            var countPill = CreateRect(covRect, "SongCountPill", new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-6f, -6f), new Vector2(54f, 22f));
+            var cpImg = countPill.gameObject.AddComponent<Image>();
+            cpImg.sprite = HexagonUiFactory.GetInputFieldSprite();
+            cpImg.type = Image.Type.Sliced;
+            var cpTxt = CreateText(countPill, "Val", $"{songCount} 曲", _cjkFont, 11, TextAnchor.MiddleCenter, new Color(0.84f, 0.94f, 1f, 1f));
+            StretchFull(cpTxt.rectTransform);
+
+            var title = CreateText(cardGo.transform, "Name", pack.DisplayName, SelectFontForLabel(_titleFont, pack.DisplayName, _cjkFont), 15, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(title);
+            SetAnchored(title.rectTransform, 0.5f, 0f, 0.5f, 0f, 0f, 42f, 172f, 24f);
+
+            // Replace Cover (EXIF + Aspect-Fill 403x717) crystal chip
+            bool isDefaultBase = string.Equals(pid, "base", StringComparison.OrdinalIgnoreCase);
+            var repRect = CreateRect(cardGo.transform, "ReplaceCover",
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(10f, 10f), new Vector2(isDefaultBase ? 168f : 104f, 28f));
+            var repImg = repRect.gameObject.AddComponent<Image>();
+            repImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+            repImg.type = Image.Type.Sliced;
             repRect.gameObject.AddComponent<Button>().onClick.AddListener(() => OnReplacePackCover(pid));
             var repTxt = CreateText(repRect, "T", "更换封面", _cjkFont, 12, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(repTxt);
             StretchFull(repTxt.rectTransform);
 
-            // Delete Pack button (hidden for default "base" pack)
-            if (!string.Equals(pid, "base", StringComparison.OrdinalIgnoreCase))
+            // Delete Pack crystal chip (hidden for default "base" pack)
+            if (!isDefaultBase)
             {
-                var delRect = CreateRect(cardGo.transform, "DelPack", new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-8f, 8f), new Vector2(54f, 26f));
-                delRect.gameObject.AddComponent<Image>().color = new Color(0.48f, 0.16f, 0.24f, 0.92f);
+                var delRect = CreateRect(cardGo.transform, "DelPack",
+                    new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f),
+                    new Vector2(-10f, 10f), new Vector2(58f, 28f));
+                var delImg = delRect.gameObject.AddComponent<Image>();
+                delImg.sprite = HexagonUiFactory.GetMiniChipSprite();
+                delImg.type = Image.Type.Sliced;
+                delImg.color = new Color(0.86f, 0.36f, 0.44f, 0.92f);
                 delRect.gameObject.AddComponent<Button>().onClick.AddListener(() =>
                 {
                     try
@@ -552,6 +748,7 @@ namespace ArcPractice.UI
                     catch (Exception ex) { SetStatus("删除失败：" + ex.Message); }
                 });
                 var delTxt = CreateText(delRect, "T", "删除", _cjkFont, 12, TextAnchor.MiddleCenter, Color.white);
+                AddShadow(delTxt);
                 StretchFull(delTxt.rectTransform);
             }
         }
@@ -607,29 +804,37 @@ namespace ArcPractice.UI
         private void RenderThemeOverridesTab()
         {
             var theme = _gameplay.ThemeOverrides;
-            var scroll = CreateScrollList(_contentHost, "ThemeScroll", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, out var content);
-            scroll.GetComponent<Image>().color = new Color(0.10f, 0.08f, 0.17f, 0.84f);
+            CreateCrystalScrollList(_contentHost, "ThemeScroll", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, out var content);
 
-            // Top summary + Restore All + 6K compatibility toggle
+            // Top chamfered crystal status & action summary card
             var bar = new GameObject("ThemeSummary");
             bar.transform.SetParent(content, false);
-            bar.AddComponent<Image>().color = new Color(0.16f, 0.13f, 0.28f, 0.95f);
+            var barImg = bar.AddComponent<Image>();
+            barImg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            barImg.type = Image.Type.Sliced;
             var barLe = bar.AddComponent<LayoutElement>();
-            barLe.preferredHeight = 76f;
+            barLe.preferredHeight = 82f;
 
             string bgStat = theme.State.IsGlobalBackgroundOverrideEnabled ? "全局自定义背景已启用" : "使用曲目原背景";
             string trStat = theme.State.IsGlobalTrackOverrideEnabled ? "全局自定义轨道已启用" : "使用曲目原轨道";
-            var stTxt = CreateText(bar.transform, "Stat", $"当前状态：{bgStat}  |  {trStat}", _cjkFont, 16, TextAnchor.MiddleLeft, Color.white);
-            SetAnchored(stTxt.rectTransform, 0f, 0.5f, 0f, 0.5f, 20f, 0f, 520f, 36f);
+            var stTxt = CreateText(bar.transform, "Stat", $"当前主题：{bgStat}   ·   {trStat}", _cjkFont, 15, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(stTxt);
+            SetAnchored(stTxt.rectTransform, 0f, 0.5f, 0f, 0.5f, 22f, 0f, 440f, 36f);
 
-            CreateSimpleButton(bar.transform, theme.State.EnableSixKeyReplacementCompatibility ? "6K 切片兼容：开启" : "6K 切片兼容：关闭",
-                new Vector2(560f, -19f), new Vector2(170f, 38f), () =>
-                {
-                    theme.SetSixKeyReplacementCompatibility(!theme.State.EnableSixKeyReplacementCompatibility);
-                    _gameplay.RefreshActiveThemeOverride();
-                    RefreshCurrentTab();
-                });
-            CreateSimpleButton(bar.transform, "选自定义背景图", new Vector2(740f, -19f), new Vector2(140f, 38f), () =>
+            var btnGroup = CreateRect(bar.transform, "ThemeBtns", new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(680f, 42f));
+            var hlg = btnGroup.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 8f;
+            hlg.childControlWidth = false;
+            hlg.childControlHeight = false;
+            hlg.childAlignment = TextAnchor.MiddleRight;
+
+            CreateToolbarChip(btnGroup, theme.State.EnableSixKeyReplacementCompatibility ? "6K 切片兼容：开" : "6K 切片兼容：关", 150f, theme.State.EnableSixKeyReplacementCompatibility, () =>
+            {
+                theme.SetSixKeyReplacementCompatibility(!theme.State.EnableSixKeyReplacementCompatibility);
+                _gameplay.RefreshActiveThemeOverride();
+                RefreshCurrentTab();
+            });
+            CreateToolbarChip(btnGroup, "自定义背景图", 124f, false, () =>
             {
                 NativeDocumentPickerBridge.PickImageFile(p =>
                 {
@@ -640,7 +845,7 @@ namespace ArcPractice.UI
                     RefreshCurrentTab();
                 });
             });
-            CreateSimpleButton(bar.transform, "选自定义轨道图", new Vector2(890f, -19f), new Vector2(140f, 38f), () =>
+            CreateToolbarChip(btnGroup, "自定义轨道图", 124f, false, () =>
             {
                 NativeDocumentPickerBridge.PickImageFile(p =>
                 {
@@ -651,7 +856,7 @@ namespace ArcPractice.UI
                     RefreshCurrentTab();
                 });
             });
-            CreateSimpleButton(bar.transform, "一键恢复全部默认", new Vector2(1040f, -19f), new Vector2(160f, 38f), () =>
+            CreateToolbarChip(btnGroup, "一键恢复全部默认", 150f, false, () =>
             {
                 theme.RestoreAllOverrides();
                 _gameplay.RefreshActiveThemeOverride();
@@ -660,7 +865,7 @@ namespace ArcPractice.UI
             });
 
             // Quick preset bundled tracks
-            AddSectionHeader(content, "内置轨道快速替换（点击即生效，兼容 4K & 6K）");
+            AddSectionHeader(content, "内置轨道快速替换（点击即生效，兼容 4K & 6K 单轨切片）");
             string imgDir = Path.Combine(Application.streamingAssetsPath, "BundledSkinAssets", "img");
             if (Directory.Exists(imgDir))
             {
@@ -805,44 +1010,113 @@ namespace ArcPractice.UI
             if (_statusBannerText != null) _statusBannerText.text = msg;
         }
 
-        // MARK: - UI Helpers
+        // MARK: - Crystal UI Helpers
 
-        private Image CreateToolbarButton(Transform parent, string label, Vector2 pos, Vector2 size, Action onClick)
+        private void CreateNavTabButton(Transform parent, string label, float width, out Image img, out Image pip, Action onClick)
         {
-            var r = CreateRect(parent, "TopBtn_" + label, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), pos, size);
-            var img = r.gameObject.AddComponent<Image>();
-            img.color = new Color(0.24f, 0.19f, 0.38f, 0.95f);
-            r.gameObject.AddComponent<Outline>().effectColor = new Color(0.76f, 0.68f, 0.94f, 0.45f);
+            var r = CreateRect(parent, "Tab_" + label, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(width, 40f));
+            img = r.gameObject.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
             r.gameObject.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
-            var t = CreateText(r, "Label", label, _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+
+            var pRect = CreateRect(r, "Pip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(15f, 0f), new Vector2(8f, 8f));
+            pip = pRect.gameObject.AddComponent<Image>();
+            pip.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pip.raycastTarget = false;
+
+            var t = CreateText(r, "Label", label, _cjkFont, 15, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(t);
+            t.rectTransform.anchorMin = Vector2.zero;
+            t.rectTransform.anchorMax = Vector2.one;
+            t.rectTransform.offsetMin = new Vector2(12f, 0f);
+            t.rectTransform.offsetMax = new Vector2(-4f, 0f);
+        }
+
+        private Image CreateToolbarChip(Transform parent, string label, float width, bool primaryHighlight, Action onClick)
+        {
+            var r = CreateRect(parent, "TopBtn_" + label, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(width, 38f));
+            var img = r.gameObject.AddComponent<Image>();
+            img.sprite = primaryHighlight ? HexagonUiFactory.GetMiniChipActiveSprite() : HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
+            r.gameObject.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+            var t = CreateText(r, "Label", label, _cjkFont, 13, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(t);
             StretchFull(t.rectTransform);
             return img;
         }
 
-        private void CreateSimpleButton(Transform parent, string label, Vector2 topLeftPos, Vector2 size, Action onClick)
+        private void CreateHexActionButton(Transform parent, string label, Vector2 centerPos, Vector2 size, bool primary, Action onClick)
         {
-            var r = CreateRect(parent, "Btn_" + label, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size);
-            r.gameObject.AddComponent<Image>().color = new Color(0.30f, 0.24f, 0.48f, 0.96f);
-            r.gameObject.AddComponent<Outline>().effectColor = new Color(0.80f, 0.72f, 0.98f, 0.55f);
+            var r = CreateRect(parent, "Btn_" + label, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), centerPos, size);
+            var img = r.gameObject.AddComponent<Image>();
+            img.sprite = primary ? HexagonUiFactory.GetPrimaryHexSprite() : HexagonUiFactory.GetSecondaryHexSprite();
+            img.type = Image.Type.Simple;
             r.gameObject.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
-            var t = CreateText(r, "T", label, _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            var t = CreateText(r, "T", label, _cjkFont, 16, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(t);
             StretchFull(t.rectTransform);
         }
 
-        private void AddSidebarRow(Transform parent, string label, bool selected, Action onClick)
+        private void AddSidebarSectionLabel(Transform parent, string text)
+        {
+            var go = new GameObject("Sec_" + text);
+            go.transform.SetParent(parent, false);
+            var le = go.AddComponent<LayoutElement>();
+            le.preferredHeight = 24f;
+            var t = CreateText(go.transform, "T", text, _numFont, 11, TextAnchor.MiddleLeft, new Color(0.72f, 0.78f, 0.96f, 0.78f));
+            t.rectTransform.anchorMin = Vector2.zero;
+            t.rectTransform.anchorMax = Vector2.one;
+            t.rectTransform.offsetMin = new Vector2(8f, 0f);
+            t.rectTransform.offsetMax = Vector2.zero;
+        }
+
+        private void AddSidebarActionChip(Transform parent, string label, Action onClick)
+        {
+            var go = new GameObject("SideAct_" + label);
+            go.transform.SetParent(parent, false);
+            var img = go.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
+            img.color = new Color(0.78f, 0.92f, 1f, 0.95f);
+            go.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
+            var le = go.AddComponent<LayoutElement>();
+            le.preferredHeight = 38f;
+            var txt = CreateText(go.transform, "T", label, _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(txt);
+            StretchFull(txt.rectTransform);
+        }
+
+        private void AddSidebarRow(Transform parent, string label, string countStr, bool selected, Action onClick)
         {
             var go = new GameObject("Side_" + label);
             go.transform.SetParent(parent, false);
             var img = go.AddComponent<Image>();
-            img.color = selected ? new Color(0.38f, 0.29f, 0.58f, 0.95f) : new Color(0.16f, 0.13f, 0.26f, 0.75f);
+            img.sprite = selected ? HexagonUiFactory.GetMiniChipActiveSprite() : HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
+            img.color = selected ? Color.white : new Color(0.86f, 0.84f, 0.96f, 0.76f);
             go.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
             var le = go.AddComponent<LayoutElement>();
             le.preferredHeight = 42f;
+
+            var pip = CreateRect(go.transform, "Pip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(15f, 0f), new Vector2(8f, 8f));
+            var pipImg = pip.gameObject.AddComponent<Image>();
+            pipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pipImg.color = selected ? new Color(0.68f, 0.96f, 1f, 1f) : new Color(0.70f, 0.66f, 0.86f, 0.36f);
+            pipImg.raycastTarget = false;
+
             var txt = CreateText(go.transform, "T", label, _cjkFont, 14, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(txt);
             txt.rectTransform.anchorMin = Vector2.zero;
-            txt.rectTransform.anchorMax = Vector2.one;
-            txt.rectTransform.offsetMin = new Vector2(12f, 0f);
-            txt.rectTransform.offsetMax = new Vector2(-8f, 0f);
+            txt.rectTransform.anchorMax = new Vector2(0.78f, 1f);
+            txt.rectTransform.offsetMin = new Vector2(28f, 0f);
+            txt.rectTransform.offsetMax = Vector2.zero;
+
+            var cnt = CreateText(go.transform, "Cnt", countStr, _numFont, 13, TextAnchor.MiddleRight, selected ? new Color(0.78f, 0.96f, 1f, 1f) : new Color(0.78f, 0.78f, 0.92f, 0.82f));
+            cnt.rectTransform.anchorMin = new Vector2(0.72f, 0f);
+            cnt.rectTransform.anchorMax = Vector2.one;
+            cnt.rectTransform.offsetMin = Vector2.zero;
+            cnt.rectTransform.offsetMax = new Vector2(-12f, 0f);
         }
 
         private void AddSectionHeader(Transform parent, string text)
@@ -850,9 +1124,18 @@ namespace ArcPractice.UI
             var go = new GameObject("Header");
             go.transform.SetParent(parent, false);
             var le = go.AddComponent<LayoutElement>();
-            le.preferredHeight = 32f;
-            var t = CreateText(go.transform, "T", text, _cjkFont, 15, TextAnchor.MiddleLeft, new Color(0.88f, 0.82f, 1f, 1f));
-            StretchFull(t.rectTransform);
+            le.preferredHeight = 34f;
+            var pip = CreateRect(go.transform, "Pip", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(8f, 0f), new Vector2(9f, 9f));
+            var pImg = pip.gameObject.AddComponent<Image>();
+            pImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pImg.color = new Color(0.72f, 0.90f, 1f, 0.95f);
+
+            var t = CreateText(go.transform, "T", text, _cjkFont, 15, TextAnchor.MiddleLeft, new Color(0.92f, 0.90f, 1f, 1f));
+            AddShadow(t);
+            t.rectTransform.anchorMin = Vector2.zero;
+            t.rectTransform.anchorMax = Vector2.one;
+            t.rectTransform.offsetMin = new Vector2(22f, 0f);
+            t.rectTransform.offsetMax = Vector2.zero;
         }
 
         private Transform CreateWrapContainer(Transform parent, string name)
@@ -860,7 +1143,7 @@ namespace ArcPractice.UI
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var grid = go.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(166f, 34f);
+            grid.cellSize = new Vector2(166f, 36f);
             grid.spacing = new Vector2(8f, 8f);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
             grid.constraintCount = 7;
@@ -873,13 +1156,16 @@ namespace ArcPractice.UI
         {
             var go = new GameObject("Chip_" + label);
             go.transform.SetParent(parent, false);
-            go.AddComponent<Image>().color = new Color(0.22f, 0.18f, 0.36f, 0.92f);
+            var img = go.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
             go.AddComponent<Button>().onClick.AddListener(() => onClick?.Invoke());
-            var t = CreateText(go.transform, "T", label, _cjkFont, 13, TextAnchor.MiddleCenter, Color.white);
+            var t = CreateText(go.transform, "T", label, _numFont, 13, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(t);
             StretchFull(t.rectTransform);
         }
 
-        private static GameObject CreateScrollList(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax, out Transform content)
+        private static GameObject CreateCrystalScrollList(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax, out Transform content)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -888,15 +1174,20 @@ namespace ArcPractice.UI
             rect.anchorMax = anchorMax;
             rect.offsetMin = offsetMin;
             rect.offsetMax = offsetMax;
-            go.AddComponent<Image>().color = new Color(0.10f, 0.08f, 0.18f, 0.85f);
-            go.AddComponent<RectMask2D>();
+            var bg = go.AddComponent<Image>();
+            bg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            bg.type = Image.Type.Sliced;
+            bg.color = new Color(0.85f, 0.82f, 0.96f, 0.68f);
+
+            var vp = CreateRect(go.transform, "Viewport", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-8f, -8f));
+            vp.gameObject.AddComponent<RectMask2D>();
             var sr = go.AddComponent<ScrollRect>();
             sr.horizontal = false;
             sr.vertical = true;
-            sr.scrollSensitivity = 32f;
+            sr.scrollSensitivity = 36f;
 
             var cGo = new GameObject("Content");
-            cGo.transform.SetParent(go.transform, false);
+            cGo.transform.SetParent(vp, false);
             var cRect = cGo.AddComponent<RectTransform>();
             cRect.anchorMin = new Vector2(0f, 1f);
             cRect.anchorMax = new Vector2(1f, 1f);
@@ -905,7 +1196,7 @@ namespace ArcPractice.UI
             cRect.sizeDelta = Vector2.zero;
 
             var vlg = cGo.AddComponent<VerticalLayoutGroup>();
-            vlg.padding = new RectOffset(8, 8, 8, 8);
+            vlg.padding = new RectOffset(10, 10, 10, 10);
             vlg.spacing = 8f;
             vlg.childControlWidth = true;
             vlg.childControlHeight = true;
@@ -915,13 +1206,13 @@ namespace ArcPractice.UI
             var csf = cGo.AddComponent<ContentSizeFitter>();
             csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            sr.viewport = rect;
+            sr.viewport = vp;
             sr.content = cRect;
             content = cGo.transform;
             return go;
         }
 
-        private static GameObject CreateScrollGrid(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax, Vector2 cellSize, out Transform content)
+        private static GameObject CreateCrystalScrollGrid(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax, Vector2 cellSize, out Transform content)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -930,15 +1221,20 @@ namespace ArcPractice.UI
             rect.anchorMax = anchorMax;
             rect.offsetMin = offsetMin;
             rect.offsetMax = offsetMax;
-            go.AddComponent<Image>().color = new Color(0.10f, 0.08f, 0.18f, 0.85f);
-            go.AddComponent<RectMask2D>();
+            var bg = go.AddComponent<Image>();
+            bg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            bg.type = Image.Type.Sliced;
+            bg.color = new Color(0.85f, 0.82f, 0.96f, 0.68f);
+
+            var vp = CreateRect(go.transform, "Viewport", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-8f, -8f));
+            vp.gameObject.AddComponent<RectMask2D>();
             var sr = go.AddComponent<ScrollRect>();
             sr.horizontal = false;
             sr.vertical = true;
-            sr.scrollSensitivity = 32f;
+            sr.scrollSensitivity = 36f;
 
             var cGo = new GameObject("Content");
-            cGo.transform.SetParent(go.transform, false);
+            cGo.transform.SetParent(vp, false);
             var cRect = cGo.AddComponent<RectTransform>();
             cRect.anchorMin = new Vector2(0f, 1f);
             cRect.anchorMax = new Vector2(1f, 1f);
@@ -947,17 +1243,37 @@ namespace ArcPractice.UI
             cRect.sizeDelta = Vector2.zero;
 
             var grid = cGo.AddComponent<GridLayoutGroup>();
-            grid.padding = new RectOffset(14, 14, 14, 14);
-            grid.spacing = new Vector2(14f, 14f);
+            grid.padding = new RectOffset(16, 16, 16, 16);
+            grid.spacing = new Vector2(16f, 16f);
             grid.cellSize = cellSize;
 
             var csf = cGo.AddComponent<ContentSizeFitter>();
             csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            sr.viewport = rect;
+            sr.viewport = vp;
             sr.content = cRect;
             content = cGo.transform;
             return go;
+        }
+
+        private static Font SelectFontForLabel(Font primary, string text, Font fallback)
+        {
+            if (primary == null) return fallback;
+            if (string.IsNullOrEmpty(text)) return primary;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch > 0x007F && !primary.HasCharacter(ch))
+                    return fallback ?? primary;
+            }
+            return primary;
+        }
+
+        private static void AddShadow(Text text)
+        {
+            var s = text.gameObject.AddComponent<Shadow>();
+            s.effectColor = new Color(0.04f, 0.03f, 0.10f, 0.72f);
+            s.effectDistance = new Vector2(1.2f, -1.2f);
         }
 
         private static RectTransform CreateRect(Transform parent, string name, Vector2 aMin, Vector2 aMax, Vector2 pivot, Vector2 pos, Vector2 size)
@@ -992,6 +1308,8 @@ namespace ArcPractice.UI
             t.alignment = align;
             t.color = color;
             t.raycastTarget = false;
+            t.horizontalOverflow = HorizontalWrapMode.Overflow;
+            t.verticalOverflow = VerticalWrapMode.Overflow;
             return t;
         }
 

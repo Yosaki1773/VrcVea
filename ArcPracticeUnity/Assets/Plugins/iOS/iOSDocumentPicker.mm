@@ -86,27 +86,29 @@ static void PresentPicker(NSArray<UTType *> *types, BOOL asCopy, BOOL isFolderMo
     });
 }
 
+#define ARC_IOS_EXPORT __attribute__((visibility("default")))
+
 extern "C" {
 
 // Strictly separated ZIP picker (never mixes UTTypeZIP and UTTypeFolder!)
-void arc_ios_pick_zip_file(const char *callbackObject, const char *callbackMethod) {
+ARC_IOS_EXPORT void arc_ios_pick_zip_file(const char *callbackObject, const char *callbackMethod) {
     NSArray<UTType *> *types = @[UTTypeZIP, UTTypeArchive];
     PresentPicker(types, YES, NO, callbackObject, callbackMethod);
 }
 
 // Strictly separated Folder picker
-void arc_ios_pick_folder(const char *callbackObject, const char *callbackMethod) {
+ARC_IOS_EXPORT void arc_ios_pick_folder(const char *callbackObject, const char *callbackMethod) {
     NSArray<UTType *> *types = @[UTTypeFolder];
     PresentPicker(types, NO, YES, callbackObject, callbackMethod);
 }
 
 // Image picker for 403x717 pack cover upload
-void arc_ios_pick_image_file(const char *callbackObject, const char *callbackMethod) {
+ARC_IOS_EXPORT void arc_ios_pick_image_file(const char *callbackObject, const char *callbackMethod) {
     NSArray<UTType *> *types = @[UTTypeImage];
     PresentPicker(types, YES, NO, callbackObject, callbackMethod);
 }
 
-void arc_ios_copy_to_clipboard(const char *utf8Text) {
+ARC_IOS_EXPORT void arc_ios_copy_to_clipboard(const char *utf8Text) {
     if (!utf8Text) return;
     NSString *str = [NSString stringWithUTF8String:utf8Text];
     dispatch_async(dispatch_get_main_queue(), ^{

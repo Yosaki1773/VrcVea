@@ -3,6 +3,12 @@
 
 #include <stdint.h>
 
+#if defined(_WIN32)
+#define ARC_DSP_EXPORT __declspec(dllexport)
+#else
+#define ARC_DSP_EXPORT __attribute__((visibility("default")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,7 +37,7 @@ typedef int32_t (*ArcAudioWriteCallback)(
 ///
 /// Writes total emitted output frames to `out_emitted_frames` (if non-NULL).
 /// Returns `0` on success, negative error code on failure.
-int32_t arc_signalsmith_render_stream(
+ARC_DSP_EXPORT int32_t arc_signalsmith_render_stream(
     int32_t sample_rate,
     int32_t channels,
     double playback_rate,
@@ -45,7 +51,7 @@ int32_t arc_signalsmith_render_stream(
 /// Zero-callback iOS-friendly pipeline: decodes an Ogg Vorbis file via stb_vorbis,
 /// applies Signalsmith Stretch 1.3.2 (or 64-tap Blackman Sinc when preserve_pitch == 0,
 /// or lossless passthrough when rate == 1.0), and writes a 32-bit IEEE Float WAV file.
-int32_t arc_audio_render_ogg_to_float_wav(
+ARC_DSP_EXPORT int32_t arc_audio_render_ogg_to_float_wav(
     const char *ogg_path,
     const char *wav_out_path,
     double playback_rate,
@@ -57,7 +63,7 @@ int32_t arc_audio_render_ogg_to_float_wav(
 
 /// Extracts `bucket_count` real peak-amplitude waveform buckets (0..1) directly from an Ogg Vorbis file,
 /// aligned by `audio_offset_ms` into `[0, chart_duration_ms]`.
-int32_t arc_audio_extract_waveform_ogg(
+ARC_DSP_EXPORT int32_t arc_audio_extract_waveform_ogg(
     const char *ogg_path,
     int32_t audio_offset_ms,
     double chart_duration_ms,
