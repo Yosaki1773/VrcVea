@@ -18,6 +18,9 @@ xcrun --sdk iphoneos clang++ \
   -dynamiclib \
   -install_name "@rpath/ArcPracticePlugin.dylib" \
   -framework Foundation \
+  -framework CoreFoundation \
+  -framework CoreGraphics \
+  -framework QuartzCore \
   -framework UIKit \
   -o "$OUT_DYLIB" \
   "$SCRIPT_DIR/src/ArcPracticeProbe.mm"
