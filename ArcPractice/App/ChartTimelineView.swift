@@ -50,15 +50,6 @@ public struct ChartTimelineView: View {
             let height = max(1.0, geo.size.height)
             let duration = Double(max(1000, timeline.durationMs))
 
-            func xForTime(_ tMs: Double) -> CGFloat {
-                padX + CGFloat(min(max(tMs / duration, 0.0), 1.0)) * trackW
-            }
-
-            func timeForX(_ x: CGFloat) -> Double {
-                let norm = min(max(Double((x - padX) / trackW), 0.0), 1.0)
-                return norm * duration
-            }
-
             Canvas { context, size in
                 let bgRect = CGRect(origin: .zero, size: size)
                 context.fill(
@@ -68,15 +59,15 @@ public struct ChartTimelineView: View {
 
                 // 1. 6K expanded regions highlight
                 for span in timeline.sixKeyIntervals {
-                    let x0 = xForTime(Double(span.startTimeMs))
-                    let x1 = xForTime(Double(span.endTimeMs))
+                    let x0 = xPosition(for: Double(span.startTimeMs), padX: padX, trackW: trackW, duration: duration)
+                    let x1 = xPosition(for: Double(span.endTimeMs), padX: padX, trackW: trackW, duration: duration)
                     let rect = CGRect(x: x0, y: 6, width: max(2, x1 - x0), height: size.height - 20)
                     context.fill(Path(rect), with: .color(Color.purple.opacity(0.24)))
                 }
 
                 // 2. A-B Loop region fill
-                let xA = xForTime(loopRange.startMs)
-                let xB = xForTime(loopRange.endMs)
+                let xA = xPosition(for: loopRange.startMs, padX: padX, trackW: trackW, duration: duration)
+                let xB = xPosition(for: loopRange.endMs, padX: padX, trackW: trackW, duration: duration)
                 if xB > xA {
                     let abRect = CGRect(x: xA, y: 8, width: xB - xA, height: size.height - 22)
                     context.fill(
@@ -85,7 +76,7 @@ public struct ChartTimelineView: View {
                     )
                 }
 
-                let cursorX = xForTime(currentTimeMs)
+                let cursorX = xPosition(for: currentTimeMs, padX: padX, trackW: trackW, duration: duration)
                 let waveCenterY = (size.height - 14) * 0.52
 
                 // 3. 1,536-bin Symmetric Audio Waveform (falls back to note density histogram while loading)
@@ -121,7 +112,7 @@ public struct ChartTimelineView: View {
 
                 // 4. Special BPM markers (Negative / Zero Stop / Extreme Jump)
                 for marker in timeline.bpmMarkers where marker.isNegative || marker.isZeroStop || marker.isExtremeJump {
-                    let mx = xForTime(Double(marker.timeMs))
+                    let mx = xPosition(for: Double(marker.timeMs), padX: padX, trackW: trackW, duration: duration)
                     let tickColor: Color = marker.isNegative ? .orange : (marker.isZeroStop ? .yellow : .red)
                     var tick = Path()
                     tick.move(to: CGPoint(x: mx, y: 2))
@@ -160,8 +151,8 @@ public struct ChartTimelineView: View {
                         if dragMode == .none {
                             let inTopHandleBand = value.startLocation.y < height * 0.28
                             let hitThreshold: CGFloat = 24.0
-                            let distA = abs(value.startLocation.x - xForTime(loopRange.startMs))
-                            let distB = abs(value.startLocation.x - xForTime(loopRange.endMs))
+                            let distA = abs(value.startLocation.x - xPosition(for: loopRange.startMs, padX: padX, trackW: trackW, duration: duration))
+                            let distB = abs(value.startLocation.x - xPosition(for: loopRange.endMs, padX: padX, trackW: trackW, duration: duration))
                             if inTopHandleBand && distA <= hitThreshold && distA <= distB {
                                 dragMode = .markerA
                             } else if inTopHandleBand && distB <= hitThreshold {
@@ -171,7 +162,7 @@ public struct ChartTimelineView: View {
                             }
                         }
 
-                        let rawT = timeForX(value.location.x)
+                        let rawT = timeMilliseconds(for: value.location.x, padX: padX, trackW: trackW, duration: duration)
                         switch dragMode {
                         case .markerA:
                             let clampedA = max(0.0, min(rawT, loopRange.endMs - 1000.0))
@@ -186,7 +177,7 @@ public struct ChartTimelineView: View {
                         }
                     }
                     .onEnded { value in
-                        let rawT = timeForX(value.location.x)
+                        let rawT = timeMilliseconds(for: value.location.x, padX: padX, trackW: trackW, duration: duration)
                         let finalT: Double
                         switch dragMode {
                         case .markerA:
@@ -202,5 +193,14 @@ public struct ChartTimelineView: View {
             )
         }
         .frame(height: 68)
+    }
+
+    private func xPosition(for tMs: Double, padX: CGFloat, trackW: CGFloat, duration: Double) -> CGFloat {
+        padX + CGFloat(min(max(tMs / duration, 0.0), 1.0)) * trackW
+    }
+
+    private func timeMilliseconds(for x: CGFloat, padX: CGFloat, trackW: CGFloat, duration: Double) -> Double {
+        let norm = min(max(Double((x - padX) / trackW), 0.0), 1.0)
+        return norm * duration
     }
 }
