@@ -13,6 +13,7 @@ struct MetalTrackViewRepresentable: UIViewRepresentable {
     let transport: PracticeTransportController
     let speedConfig: PlaybackSpeedConfig
     let gameplaySkin: ResolvedGameplaySkin
+    let showEarlyLateHints: Bool
     let onFrameSampled: (PracticeFrameOutput) -> Void
 
     final class Coordinator {
@@ -27,6 +28,7 @@ struct MetalTrackViewRepresentable: UIViewRepresentable {
         let renderer = MetalTrackRenderer(mtkView: view)
         renderer?.transport = transport
         renderer?.speedConfig = speedConfig
+        renderer?.showEarlyLateHints = showEarlyLateHints
         renderer?.applyGameplaySkin(gameplaySkin)
         renderer?.onFrameSampled = onFrameSampled
         context.coordinator.renderer = renderer
@@ -37,6 +39,7 @@ struct MetalTrackViewRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: InteractiveMetalTrackView, context: Context) {
         context.coordinator.renderer?.transport = transport
         context.coordinator.renderer?.speedConfig = speedConfig
+        context.coordinator.renderer?.showEarlyLateHints = showEarlyLateHints
         if context.coordinator.appliedSkin != gameplaySkin {
             context.coordinator.renderer?.applyGameplaySkin(gameplaySkin)
             context.coordinator.appliedSkin = gameplaySkin
@@ -97,6 +100,7 @@ public struct PracticePlayerView: View {
     @State private var leadInRemainingSec: Double = 0.0
     @State private var isSixKeyActive: Bool = false
     @State private var stats = JudgmentStats()
+    @State private var comboPopScale: CGFloat = 1.0
     @State private var loopRange = LoopRange()
     @State private var showClearBanner = false
     @State private var showResultOverlay = false
@@ -139,6 +143,7 @@ public struct PracticePlayerView: View {
                     transport: transport,
                     speedConfig: preferences.speedConfig,
                     gameplaySkin: skin,
+                    showEarlyLateHints: preferences.showEarlyLateHints,
                     onFrameSampled: { frameOut in
                         DispatchQueue.main.async {
                             self.currentTimeMs = frameOut.clockSample.chartTimeMs
@@ -278,6 +283,14 @@ public struct PracticePlayerView: View {
                             : Color.white.opacity(0.72)
                     )
                     .shadow(color: Color.white.opacity(isLightSideUI ? 0.55 : 0.25), radius: 5)
+                    .scaleEffect(comboPopScale)
+                    .onChange(of: stats.combo) { newCombo in
+                        guard newCombo >= 2 else { return }
+                        comboPopScale = 1.11
+                        withAnimation(.spring(response: 0.14, dampingFraction: 0.62)) {
+                            comboPopScale = 1.0
+                        }
+                    }
 
                 // Authentic PM / FR dual indicator dots directly beneath combo count (`dot_pm.png` / `dot_fr.png`)
                 HStack(spacing: 8) {
@@ -338,35 +351,9 @@ public struct PracticePlayerView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.8), radius: 2)
 
-                ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.black.opacity(0.62))
-                        .frame(width: 16, height: 224)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.36, green: 0.88, blue: 0.98),
-                                    Color(red: 0.64, green: 0.40, blue: 0.92),
-                                    Color(red: 0.46, green: 0.22, blue: 0.56)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: 11, height: max(4, CGFloat(practiceRecollectionRate / 100.0) * 218))
-                        .padding(.bottom, 3)
-
-                    // 70% Clear threshold marker line
-                    Rectangle()
-                        .fill(Color.white.opacity(0.85))
-                        .frame(width: 16, height: 1.5)
-                        .offset(y: -156)
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 2)
-                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                )
+                // Authentic Textured Vertical Recollection Gauge (`hp_bar_overflow.png` + `hp_bar_course_grid.png` + `hp_bar_grade.png`)
+                recollectionGaugeBar
+                    .frame(width: 18, height: 224)
             }
             .padding(.leading, 8)
             .padding(.top, 6)
@@ -387,10 +374,10 @@ public struct PracticePlayerView: View {
                                 .foregroundStyle(.white)
                         }
                         .frame(width: 58, height: 46)
-                        .background(
-                            Color(red: 0.16, green: 0.13, blue: 0.24).opacity(0.76),
-                            in: ChamferedCornerShape(cutBottomLeft: 0, cutBottomRight: 14)
-                        )
+                        .background {
+                            pauseButtonBackground
+                                .clipShape(ChamferedCornerShape(cutBottomLeft: 0, cutBottomRight: 14))
+                        }
                         .overlay(
                             ChamferedCornerShape(cutBottomLeft: 0, cutBottomRight: 14)
                                 .stroke(Color.white.opacity(0.28), lineWidth: 1)
@@ -437,6 +424,109 @@ public struct PracticePlayerView: View {
                 .allowsHitTesting(false)
             }
         }
+    }
+
+    @ViewBuilder
+    private var pauseButtonBackground: some View {
+        #if canImport(UIKit)
+        if let url = activeSkin?.pauseBackingURL, let uiImg = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: uiImg)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .overlay(Color(red: 0.14, green: 0.10, blue: 0.22).opacity(0.58))
+        } else {
+            Color(red: 0.16, green: 0.13, blue: 0.24).opacity(0.76)
+        }
+        #else
+        Color(red: 0.16, green: 0.13, blue: 0.24).opacity(0.76)
+        #endif
+    }
+
+    @ViewBuilder
+    private var recollectionGaugeBar: some View {
+        let ratio = min(1.0, max(0.0, practiceRecollectionRate / 100.0))
+        let isClearZone = practiceRecollectionRate >= 70.0
+        GeometryReader { geo in
+            let fullH = geo.size.height
+            let fillH = max(3.0, fullH * CGFloat(ratio))
+
+            ZStack(alignment: .bottom) {
+                // Dark translucent gauge housing
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color(red: 0.08, green: 0.06, blue: 0.12).opacity(0.76))
+
+                // Authentic `hp_bar_overflow.png` / `hp_bar_overflow_clear.png` masked from bottom up
+                hpBarFillContent(isClearZone: isClearZone)
+                    .frame(width: geo.size.width - 4, height: fullH - 4)
+                    .mask(alignment: .bottom) {
+                        Rectangle()
+                            .frame(height: max(3.0, fillH - 4))
+                    }
+                    .padding(2)
+
+                // Authentic diagonal diamond hatch lattice (`hp_bar_course_grid.png`)
+                #if canImport(UIKit)
+                if let gridURL = activeSkin?.hpBarGridURL, let gridImg = UIImage(contentsOfFile: gridURL.path) {
+                    Image(uiImage: gridImg)
+                        .resizable()
+                        .frame(width: geo.size.width - 4, height: fullH - 4)
+                        .opacity(0.32)
+                        .padding(2)
+                }
+                if let gradeURL = activeSkin?.hpBarGradeOverlayURL, let gradeImg = UIImage(contentsOfFile: gradeURL.path) {
+                    Image(uiImage: gradeImg)
+                        .resizable()
+                        .frame(width: geo.size.width - 2, height: fullH - 2)
+                        .opacity(0.45)
+                        .padding(1)
+                }
+                #endif
+
+                // Crisp 70% Clear threshold marker line
+                Rectangle()
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: geo.size.width, height: 1.5)
+                    .offset(y: -(fullH * 0.70))
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(
+                        isClearZone ? Color(red: 0.96, green: 0.36, blue: 0.56).opacity(0.85) : Color.white.opacity(0.55),
+                        lineWidth: 1.2
+                    )
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func hpBarFillContent(isClearZone: Bool) -> some View {
+        #if canImport(UIKit)
+        let targetURL = isClearZone ? (activeSkin?.hpBarClearFillURL ?? activeSkin?.hpBarFillURL) : activeSkin?.hpBarFillURL
+        if let url = targetURL, let uiImg = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: uiImg)
+                .resizable()
+        } else {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.94, green: 0.16, blue: 0.34),
+                    Color(red: 0.58, green: 0.38, blue: 0.72),
+                    Color(red: 0.24, green: 0.80, blue: 0.92)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        #else
+        LinearGradient(
+            colors: [
+                Color(red: 0.94, green: 0.16, blue: 0.34),
+                Color(red: 0.58, green: 0.38, blue: 0.72),
+                Color(red: 0.24, green: 0.80, blue: 0.92)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        #endif
     }
 
     private var topRightScoreAndSongHeader: some View {
@@ -686,6 +776,9 @@ public struct PracticePlayerView: View {
                     }
                 ))
                 .toggleStyle(.button)
+
+                Toggle("早/晚提示", isOn: $preferences.showEarlyLateHints)
+                    .toggleStyle(.button)
 
                 Spacer()
 

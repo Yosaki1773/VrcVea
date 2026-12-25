@@ -180,6 +180,25 @@ enum ProceduralSkinTextureGenerator {
         }
     }
 
+    /// Generates crisp `EARLY` (sky-cyan) / `LATE` (coral-red) timing bias sprites using `Exo-SemiBold` when registered.
+    static func makeTimingBiasTagTexture(device: MTLDevice, text: String, tint: UIColor) -> MTLTexture? {
+        renderTexture(device: device, size: CGSize(width: 128, height: 40)) { ctx, sz in
+            UIColor.clear.setFill()
+            ctx.fill(CGRect(origin: .zero, size: sz))
+            let font = UIFont(name: "Exo-SemiBold", size: 22) ?? UIFont.systemFont(ofSize: 22, weight: .black)
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: tint,
+                .strokeColor: UIColor(white: 0.08, alpha: 0.88),
+                .strokeWidth: -3.5,
+                .paragraphStyle: para
+            ]
+            (text as NSString).draw(in: CGRect(x: 0, y: 6, width: sz.width, height: 30), withAttributes: attrs)
+        }
+    }
+
     private static func renderTexture(
         device: MTLDevice,
         size: CGSize,

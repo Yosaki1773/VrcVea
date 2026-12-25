@@ -14,6 +14,7 @@ public final class PracticePreferencesStore: ObservableObject {
         static let autoPlay = "arc_practice_auto_play"
         static let userAudioOffsetBaseMs = "arc_practice_user_audio_offset_base_ms"
         static let judgeOffsetBaseMs = "arc_practice_judge_offset_base_ms"
+        static let showEarlyLateHints = "arc_practice_show_early_late_hints"
     }
 
     private let defaults: UserDefaults
@@ -65,6 +66,11 @@ public final class PracticePreferencesStore: ObservableObject {
         }
     }
 
+    /// Displays floating `EARLY` / `LATE` timing tags directly above non-Shiny Pure & Far badges.
+    @Published public var showEarlyLateHints: Bool {
+        didSet { defaults.set(showEarlyLateHints, forKey: Keys.showEarlyLateHints) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let storedPanel = defaults.object(forKey: Keys.panelOpacity) as? Double ?? 0.86
@@ -76,6 +82,7 @@ public final class PracticePreferencesStore: ObservableObject {
         let autoPlay = defaults.object(forKey: Keys.autoPlay) as? Bool ?? false
         let audioOff = defaults.object(forKey: Keys.userAudioOffsetBaseMs) as? Int ?? 0
         let judgeOff = defaults.object(forKey: Keys.judgeOffsetBaseMs) as? Int ?? 0
+        let showEL = defaults.object(forKey: Keys.showEarlyLateHints) as? Bool ?? true
 
         self.panelOpacity = min(max(storedPanel, 0.15), 1.0)
         self.entryButtonOpacity = min(max(storedEntry, 0.10), 1.0)
@@ -88,5 +95,6 @@ public final class PracticePreferencesStore: ObservableObject {
         self.autoPlayEnabled = autoPlay
         self.userAudioOffsetBaseMs = min(max(audioOff, -500), 500)
         self.judgeOffsetBaseMs = min(max(judgeOff, -300), 300)
+        self.showEarlyLateHints = showEL
     }
 }

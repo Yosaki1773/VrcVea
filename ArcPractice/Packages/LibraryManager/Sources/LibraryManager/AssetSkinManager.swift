@@ -80,6 +80,11 @@ public struct ResolvedGameplaySkin: Equatable, Sendable {
 
     public let pmDotURL: URL?
     public let frDotURL: URL?
+    public let hpBarFillURL: URL?
+    public let hpBarClearFillURL: URL?
+    public let hpBarGridURL: URL?
+    public let hpBarGradeOverlayURL: URL?
+    public let pauseBackingURL: URL?
     public let clearPureBannerURL: URL?
     public let clearFullBannerURL: URL?
     public let clearNormalBannerURL: URL?
@@ -260,6 +265,11 @@ public final class AssetSkinManager: ObservableObject {
             hitLostBadgeURL: assetURL("img/hit_lost.png"),
             pmDotURL: assetURL("img/dot_pm.png"),
             frDotURL: assetURL("img/dot_fr.png"),
+            hpBarFillURL: assetURL("img/hp_bar_overflow.png") ?? assetURL("img/hp_bar_easy.png"),
+            hpBarClearFillURL: assetURL("img/hp_bar_overflow_clear.png") ?? assetURL("img/hp_bar_easy_clear.png"),
+            hpBarGridURL: assetURL("img/hp_bar_course_grid.png") ?? assetURL("img/hp_grid_beyond.png"),
+            hpBarGradeOverlayURL: assetURL("img/hp_bar_grade.png"),
+            pauseBackingURL: assetURL("img/bgshape-pause.png"),
             clearPureBannerURL: assetURL("img/clear_pure.png"),
             clearFullBannerURL: assetURL("img/clear_full.png"),
             clearNormalBannerURL: assetURL("img/clear_normal.png"),
