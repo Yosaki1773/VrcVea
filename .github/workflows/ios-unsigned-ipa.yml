@@ -22,16 +22,14 @@ concurrency:
 jobs:
   build-unsigned-ipa:
     name: Build Unsigned arm64 IPA
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 15.4
+      - name: Inspect active Xcode & Swift toolchain
         run: |
-          if [ -d "/Applications/Xcode_15.4.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
-          fi
+          xcode-select -p
           xcodebuild -version
           swift --version
 
