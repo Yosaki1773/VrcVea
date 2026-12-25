@@ -9,10 +9,18 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
+#import <objc/runtime.h>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cxxabi.h>
+#include <dlfcn.h>
+#include <exception>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 
@@ -38,6 +46,9 @@ GameSceneVisitFn gOrigGameSceneVisit = nullptr;
 GameSceneDtorFn  gOrigGameSceneDtor  = nullptr;
 
 intptr_t gMainImageSlide = 0;
+char gProbeLogPathC[1024] = {0};
+std::terminate_handler gOrigTerminateHandler = nullptr;
+NSUncaughtExceptionHandler* gOrigObjCUncaughtHandler = nullptr;
 std::atomic<bool> gVtableHooksInstalled{false};
 std::atomic<bool> gVersionMatched{false};
 std::atomic<void*> gActiveGameScene{nullptr};
@@ -46,6 +57,7 @@ std::atomic<int32_t> gLastChartTimeMs{-999999};
 std::atomic<uint64_t> gSceneEnterCount{0};
 std::atomic<uint64_t> gSceneExitCount{0};
 std::atomic<uint64_t> gFrameCount{0};
+std::atomic<uint32_t> gExcLogCount{0};
 
 NSString* ProbeLogPath() {
     NSArray<NSString*>* dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -53,29 +65,123 @@ NSString* ProbeLogPath() {
     return [docs stringByAppendingPathComponent:@"arc_practice_probe.log"];
 }
 
+void InitProbeLogPathCache() {
+    NSString* p = ProbeLogPath();
+    if (p) {
+        strlcpy(gProbeLogPathC, p.fileSystemRepresentation, sizeof(gProbeLogPathC));
+    }
+}
+
+void WriteRawSync(const char* text) {
+    if (!text || gProbeLogPathC[0] == '\0') return;
+    int fd = open(gProbeLogPathC, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        size_t len = strlen(text);
+        if (len > 0) {
+            (void)write(fd, text, len);
+        }
+        fsync(fd);
+        close(fd);
+    }
+}
+
 void AppendProbeLog(NSString* line) {
-    static dispatch_queue_t logQueue = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        logQueue = dispatch_queue_create("moe.practice.probe.log", DISPATCH_QUEUE_SERIAL);
-    });
+    if (gProbeLogPathC[0] == '\0') {
+        InitProbeLogPathCache();
+    }
     NSString* ts = [NSString stringWithFormat:@"[%.3f] %@\n", CFAbsoluteTimeGetCurrent(), line];
     NSLog(@"[ArcPracticeProbe] %@", line);
-    dispatch_async(logQueue, ^{
-        NSString* path = ProbeLogPath();
-        NSData* bytes = [ts dataUsingEncoding:NSUTF8StringEncoding];
-        NSFileManager* fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:path]) {
-            [bytes writeToFile:path atomically:YES];
+    WriteRawSync(ts.UTF8String);
+}
+
+void WriteBacktraceSync(const char* tag) {
+    void* frames[32];
+    int count = backtrace(frames, 32);
+    char header[128];
+    snprintf(header, sizeof(header), "[%.3f] %s backtrace (%d frames, slide=0x%lx):\n",
+             CFAbsoluteTimeGetCurrent(), tag, count, static_cast<unsigned long>(gMainImageSlide));
+    WriteRawSync(header);
+    for (int i = 0; i < count; ++i) {
+        Dl_info info{};
+        char line[384];
+        uintptr_t addr = reinterpret_cast<uintptr_t>(frames[i]);
+        if (dladdr(frames[i], &info) && info.dli_fname) {
+            const char* base = strrchr(info.dli_fname, '/');
+            const char* img = base ? base + 1 : info.dli_fname;
+            uintptr_t off = addr - reinterpret_cast<uintptr_t>(info.dli_fbase);
+            snprintf(line, sizeof(line), "  #%02d %s + 0x%lx (%s)\n",
+                     i, img, static_cast<unsigned long>(off), info.dli_sname ? info.dli_sname : "?");
         } else {
-            NSFileHandle* fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) {
-                [fh seekToEndOfFile];
-                [fh writeData:bytes];
-                [fh closeFile];
+            snprintf(line, sizeof(line), "  #%02d 0x%lx\n", i, static_cast<unsigned long>(addr));
+        }
+        WriteRawSync(line);
+    }
+}
+
+void ProbeUncaughtObjCExceptionHandler(NSException* exc) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+        NSString* msg = [NSString stringWithFormat:
+            @"=== UNCAUGHT NSException ===\nName: %@\nReason: %@\nUserInfo: %@\nCallStack:\n%@",
+            exc.name, exc.reason, exc.userInfo, exc.callStackSymbols];
+        AppendProbeLog(msg);
+        WriteBacktraceSync("UncaughtNSException");
+    }
+    if (gOrigObjCUncaughtHandler) {
+        gOrigObjCUncaughtHandler(exc);
+    }
+}
+
+void ProbeTerminateHandler() {
+    static std::atomic<bool> inTerminate{false};
+    if (!inTerminate.exchange(true)) {
+        WriteRawSync("=== std::terminate() ENTERED ===\n");
+        std::type_info* ti = abi::__cxa_current_exception_type();
+        if (ti) {
+            int status = 0;
+            char* demangled = abi::__cxa_demangle(ti->name(), nullptr, nullptr, &status);
+            char buf[512];
+            snprintf(buf, sizeof(buf), "[TERMINATE] current_exception_type: %s (raw=%s)\n",
+                     (status == 0 && demangled) ? demangled : ti->name(), ti->name());
+            WriteRawSync(buf);
+            if (demangled) free(demangled);
+        } else {
+            WriteRawSync("[TERMINATE] current_exception_type: (null)\n");
+        }
+
+        if (auto eptr = std::current_exception()) {
+            try {
+                @try {
+                    std::rethrow_exception(eptr);
+                } @catch (NSException* exc) {
+                    NSString* detail = [NSString stringWithFormat:
+                        @"[TERMINATE] NSException name=%@ reason=%@\nUserInfo=%@\nStack:\n%@\n",
+                        exc.name, exc.reason, exc.userInfo, exc.callStackSymbols];
+                    WriteRawSync(detail.UTF8String);
+                } @catch (id obj) {
+                    NSString* detail = [NSString stringWithFormat:@"[TERMINATE] ObjC id=%@\n", obj];
+                    WriteRawSync(detail.UTF8String);
+                }
+            } catch (const std::exception& e) {
+                char buf[512];
+                snprintf(buf, sizeof(buf), "[TERMINATE] std::exception what='%s'\n",
+                         e.what() ? e.what() : "(null)");
+                WriteRawSync(buf);
+            } catch (const char* s) {
+                char buf[512];
+                snprintf(buf, sizeof(buf), "[TERMINATE] const char*='%s'\n", s ? s : "(null)");
+                WriteRawSync(buf);
+            } catch (...) {
+                WriteRawSync("[TERMINATE] non-std::exception C++ object caught\n");
             }
         }
-    });
+        WriteBacktraceSync("std::terminate");
+    }
+
+    if (gOrigTerminateHandler) {
+        gOrigTerminateHandler();
+    }
+    abort();
 }
 
 int32_t ReadGlobalChartTimeMs() {
@@ -330,11 +436,60 @@ void InstallVtableProbeHooks() {
 
 @end
 
+@interface NSException (ArcPracticeProbeTrace)
+- (instancetype)initWithName_arcProbe:(NSExceptionName)aName
+                               reason:(NSString*)aReason
+                             userInfo:(NSDictionary*)aUserInfo NS_METHOD_FAMILY(init);
+@end
+
+@implementation NSException (ArcPracticeProbeTrace)
+
+- (instancetype)initWithName_arcProbe:(NSExceptionName)aName
+                               reason:(NSString*)aReason
+                             userInfo:(NSDictionary*)aUserInfo {
+    id result = [self initWithName_arcProbe:aName reason:aReason userInfo:aUserInfo];
+    static thread_local bool sInHook = false;
+    if (!sInHook && gExcLogCount.fetch_add(1, std::memory_order_relaxed) < 12) {
+        sInHook = true;
+        AppendProbeLog([NSString stringWithFormat:
+            @"[NSException init] name=%@ reason=%@ userInfo=%@", aName, aReason, aUserInfo]);
+        WriteBacktraceSync("NSExceptionInit");
+        sInHook = false;
+    }
+    return result;
+}
+
+@end
+
+static void InstallCrashDiagnostics() {
+    gOrigObjCUncaughtHandler = NSGetUncaughtExceptionHandler();
+    NSSetUncaughtExceptionHandler(&ProbeUncaughtObjCExceptionHandler);
+
+    gOrigTerminateHandler = std::set_terminate(&ProbeTerminateHandler);
+
+    Method orig = class_getInstanceMethod([NSException class], @selector(initWithName:reason:userInfo:));
+    Method swiz = class_getInstanceMethod([NSException class], @selector(initWithName_arcProbe:reason:userInfo:));
+    if (orig && swiz) {
+        method_exchangeImplementations(orig, swiz);
+    }
+    AppendProbeLog(@"Installed crash diagnostics (NSException init trace + uncaught + std::terminate).");
+}
+
 __attribute__((constructor))
 static void ArcPracticeProbeEntry() {
     @autoreleasepool {
-        AppendProbeLog(@"=== ArcPracticeProbe dylib constructor entered ===");
+        InitProbeLogPathCache();
+        AppendProbeLog(@"=== ArcPracticeProbe dylib constructor entered (v2 crash-diag) ===");
+        InstallCrashDiagnostics();
         InstallVtableProbeHooks();
+
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification* note) {
+            AppendProbeLog(@"UIApplicationDidFinishLaunchingNotification received.");
+        }];
 
         // Wait until UIApplication finishes creating its key window, then attach the pass-through badge.
         [[NSNotificationCenter defaultCenter]
@@ -342,6 +497,7 @@ static void ArcPracticeProbeEntry() {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification* note) {
+            AppendProbeLog(@"UIApplicationDidBecomeActiveNotification received.");
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 [[ArcPracticeProbeOverlay shared] attachIfNeeded];

@@ -25,6 +25,8 @@ xcrun --sdk iphoneos clang++ \
   -o "$OUT_DYLIB" \
   "$SCRIPT_DIR/src/ArcPracticeProbe.mm"
 
+codesign --force --sign - --timestamp=none "$OUT_DYLIB"
 file "$OUT_DYLIB"
 otool -L "$OUT_DYLIB"
+codesign -dvv "$OUT_DYLIB" 2>&1 || true
 shasum -a 256 "$OUT_DYLIB" | tee "$OUT_DYLIB.sha256"

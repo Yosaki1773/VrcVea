@@ -1,5 +1,6 @@
 # Local binaries, screen recordings, staged skin packs & large third-party media packs
 *.ipa
+*.dylib
 *.zip
 *.mp4
 .DS_Store
