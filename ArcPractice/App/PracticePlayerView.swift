@@ -105,6 +105,9 @@ public struct PracticePlayerView: View {
     @State private var showClearBanner = false
     @State private var showResultOverlay = false
     @State private var hasTriggeredEndSequence = false
+    @State private var shutterVisible = true
+    @State private var shutterClosed = false
+    @State private var shutterShowSongLoadCard = true
     @State private var errorMessage: String?
 
     public init(song: SongEntry, ratingClass: Int = 2, chartFileURL: URL, audioFileURL: URL) {
@@ -217,7 +220,7 @@ public struct PracticePlayerView: View {
                 }
             }
 
-            if isCachingAudio {
+            if isCachingAudio && !shutterVisible {
                 VStack(spacing: 10) {
                     ProgressView(value: cacheProgress)
                         .frame(width: 200)
@@ -255,6 +258,20 @@ public struct PracticePlayerView: View {
                     }
                 )
                 .transition(.opacity)
+            }
+
+            // 6. Authentic Interlocking Dual-Door Shutter Transition (`shutter_l.png` + `shutter_r.png` + SFX)
+            if shutterVisible {
+                ShutterTransitionOverlayView(
+                    isClosed: shutterClosed,
+                    showSongLoadCard: shutterShowSongLoadCard,
+                    song: song,
+                    difficulty: song.difficulties.first(where: { $0.ratingClass == ratingClass }),
+                    jacketURL: skinManager.resolveSongJacketURL(in: chartFileURL.deletingLastPathComponent()),
+                    skin: activeSkin,
+                    isCachingAudio: isCachingAudio,
+                    cacheProgress: cacheProgress
+                )
             }
         }
         .onLongPressGesture(minimumDuration: 1.0) {
@@ -802,15 +819,26 @@ public struct PracticePlayerView: View {
     // MARK: - Actions
 
     private func loadChartAudioSkinAndWaveform() async {
+        let songDir = chartFileURL.deletingLastPathComponent()
+        let skin = skinManager.resolveGameplaySkin(
+            for: song,
+            songDirectory: songDir,
+            themeOverrides: themeOverrides
+        )
+        self.activeSkin = skin
+
+        // Slam interlocking dual-door opening shutter closed with authentic `shutter_close.wav`
+        self.shutterShowSongLoadCard = true
+        self.shutterVisible = true
+        ShutterAudioPlayer.shared.play(url: skin.shutterCloseAudioURL)
+        withAnimation(.easeOut(duration: 0.28)) {
+            self.shutterClosed = true
+        }
+        let shutterStartHost = CACurrentMediaTime()
+
         do {
             let doc = try AFFParser(options: AFFParserOptions(strictMode: false)).parse(fileURL: chartFileURL)
             let tl = TimelineBuilder.build(from: doc, bucketCount: 160)
-            let songDir = chartFileURL.deletingLastPathComponent()
-            let skin = skinManager.resolveGameplaySkin(
-                for: song,
-                songDirectory: songDir,
-                themeOverrides: themeOverrides
-            )
 
             #if canImport(AVFoundation)
             let backend = AVAudioPlaybackBackend(preloadDefaultSFX: true)
@@ -849,7 +877,6 @@ public struct PracticePlayerView: View {
             ctrl.isAutoPlayEnabled = preferences.autoPlayEnabled
             self.document = doc
             self.timeline = tl
-            self.activeSkin = skin
             self.transport = ctrl
             self.stats = ctrl.judgmentEngine.stats
             self.loopRange = LoopRange(startMs: 0, endMs: Double(max(1000, doc.maxTimeMs)), isEnabled: false)
@@ -864,7 +891,21 @@ public struct PracticePlayerView: View {
             )
             await reloadAudioForCurrentSpeed()
             self.waveformPeaks = await peaksTask
+
+            // Hold song-load card briefly so jacket & credits remain legible before opening doors (`vulcanus.mp4` 00:00–00:04)
+            let elapsed = CACurrentMediaTime() - shutterStartHost
+            if elapsed < 1.35 {
+                try? await Task.sleep(nanoseconds: UInt64((1.35 - elapsed) * 1_000_000_000))
+            }
+            ShutterAudioPlayer.shared.play(url: skin.shutterOpenAudioURL)
+            withAnimation(.easeInOut(duration: 0.42)) {
+                self.shutterClosed = false
+            }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            self.shutterVisible = false
         } catch {
+            self.shutterClosed = false
+            self.shutterVisible = false
             self.errorMessage = error.localizedDescription
         }
     }
@@ -888,12 +929,35 @@ public struct PracticePlayerView: View {
         }
 
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            // 1. Let `PURE MEMORY` / `FULL RECALL` / `TRACK COMPLETE` banner breathe (`vulcanus.mp4` 02:56–02:58)
+            try? await Task.sleep(nanoseconds: 1_850_000_000)
             guard self.hasTriggeredEndSequence else { return }
-            withAnimation(.easeInOut(duration: 0.32)) {
-                self.showResultOverlay = true
+
+            // 2. Slam clean dual-door shutter closed (`vulcanus.mp4` 02:59) + `shutter_close.wav`
+            self.shutterShowSongLoadCard = false
+            self.shutterVisible = true
+            ShutterAudioPlayer.shared.play(url: self.activeSkin?.shutterCloseAudioURL)
+            withAnimation(.easeOut(duration: 0.28)) {
+                self.shutterClosed = true
+            }
+
+            // 3. Swap gameplay canvas -> Result screen cleanly behind closed doors
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            guard self.hasTriggeredEndSequence else { return }
+            self.showClearBanner = false
+            self.showResultOverlay = true
+
+            // 4. Open shutter + play `shutter_open.wav` & `grade_appear.wav` (`vulcanus.mp4` 03:00–03:01)
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard self.hasTriggeredEndSequence else { return }
+            ShutterAudioPlayer.shared.play(url: self.activeSkin?.shutterOpenAudioURL)
+            withAnimation(.easeInOut(duration: 0.42)) {
+                self.shutterClosed = false
             }
             self.transport?.backend.playHitSound(.custom("__sys_grade_appear"))
+
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            self.shutterVisible = false
         }
     }
 
@@ -901,6 +965,8 @@ public struct PracticePlayerView: View {
         hasTriggeredEndSequence = false
         showClearBanner = false
         showResultOverlay = false
+        shutterClosed = false
+        shutterVisible = false
         transport?.replay(atHostTime: CACurrentMediaTime())
     }
 

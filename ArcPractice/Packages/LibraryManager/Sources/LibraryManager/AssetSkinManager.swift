@@ -89,12 +89,19 @@ public struct ResolvedGameplaySkin: Equatable, Sendable {
     public let clearFullBannerURL: URL?
     public let clearNormalBannerURL: URL?
     public let gradeDiamondBackURL: URL?
+    public let shutterLeftURL: URL?
+    public let shutterRightURL: URL?
+    public let songLoadShadowURL: URL?
+    public let jacketShadowURL: URL?
 
     public let tapAudioURL: URL?
     public let arcAudioURL: URL?
     public let trackPureAudioURL: URL?
     public let trackClearAudioURL: URL?
     public let gradeAppearAudioURL: URL?
+    public let songConfirmAudioURL: URL?
+    public let shutterCloseAudioURL: URL?
+    public let shutterOpenAudioURL: URL?
 }
 
 public struct SkinPackStatusSummary: Equatable, Sendable {
@@ -276,11 +283,18 @@ public final class AssetSkinManager: ObservableObject {
             gradeDiamondBackURL: side.isDarkTrackStyle
                 ? (assetURL("img/grade_diamond_back.png") ?? assetURL("img/grade_diamond_back_light.png"))
                 : (assetURL("img/grade_diamond_back_light.png") ?? assetURL("img/grade_diamond_back.png")),
+            shutterLeftURL: assetURL("img/shutter_l.png"),
+            shutterRightURL: assetURL("img/shutter_r.png"),
+            songLoadShadowURL: assetURL("img/songload_shadow.png"),
+            jacketShadowURL: assetURL("img/jacket_shadow.png"),
             tapAudioURL: assetURL("audio/tap.wav"),
             arcAudioURL: assetURL("audio/arc.wav"),
             trackPureAudioURL: assetURL("audio/track_pure.wav"),
             trackClearAudioURL: assetURL("audio/track_clear.wav"),
-            gradeAppearAudioURL: assetURL("audio/grade_appear.wav")
+            gradeAppearAudioURL: assetURL("audio/grade_appear.wav"),
+            songConfirmAudioURL: assetURL("audio/song_confirm.wav"),
+            shutterCloseAudioURL: assetURL("audio/shutter_close.wav"),
+            shutterOpenAudioURL: assetURL("audio/shutter_open.wav")
         )
     }
 

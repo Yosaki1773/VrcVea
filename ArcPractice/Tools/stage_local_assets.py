@@ -20,6 +20,7 @@ CORE_FIXED_FILES = [
     "audio/track_pure.wav",
     "audio/track_clear.wav",
     "audio/grade_appear.wav",
+    "audio/song_confirm.wav",
     "audio/shutter_close.wav",
     "audio/shutter_open.wav",
     "audio/item_click.wav",
@@ -53,7 +54,11 @@ CORE_FIXED_FILES = [
     "img/burst.png",
     "img/burst_mini.png",
     "img/touch_effect.png",
-    # Clear Banners & Grade Emblems
+    # Clear Banners, Shutters & Grade Emblems
+    "img/shutter_l.png",
+    "img/shutter_r.png",
+    "img/songload_shadow.png",
+    "img/jacket_shadow.png",
     "img/clear_pure.png",
     "img/clear_full.png",
     "img/clear_normal.png",

@@ -318,6 +318,7 @@ public struct MainLibraryView: View {
             alertMessage = "未找到谱面文件 \(ratingClass).aff"
             return
         }
+        ShutterAudioPlayer.shared.play(url: skinManager.assetURL("audio/song_confirm.wav"))
         activePracticeTarget = PracticeLaunchTarget(song: song, ratingClass: ratingClass, chartURL: chartURL, audioURL: audioURL)
     }
 
