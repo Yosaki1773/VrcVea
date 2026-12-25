@@ -86,6 +86,10 @@ public struct JudgmentStats: Equatable, Sendable {
     public var tapSampleCount: Int = 0
     public var cumulativeTapOffsetRealMs: Double = 0.0
 
+    public init(totalObjects: Int = 0) {
+        self.totalObjects = totalObjects
+    }
+
     public var farCount: Int { farEarlyCount + farLateCount }
 
     /// Mean real-world tap offset in milliseconds (negative = Early, positive = Late).

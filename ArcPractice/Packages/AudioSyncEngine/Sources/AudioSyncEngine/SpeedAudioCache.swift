@@ -133,9 +133,10 @@ public actor SpeedAudioCacheStore {
             return .speedCached(url: targetURL, rateCenti: speedConfig.rateCenti, preservePitch: speedConfig.preservePitch)
         }
 
-        let cachedURL = try await deduplicatedTask(id: key.fileName) { [renderer, fileManager, cacheDirectory] in
+        let cachedURL = try await deduplicatedTask(id: key.fileName) { [renderer, cacheDirectory] in
+            let fm = FileManager.default
             let tempURL = cacheDirectory.appendingPathComponent(".\(UUID().uuidString).tmp.caf")
-            defer { try? fileManager.removeItem(at: tempURL) }
+            defer { try? fm.removeItem(at: tempURL) }
 
             try await renderer.render(
                 sourceURL: renderInputURL,
@@ -144,7 +145,7 @@ public actor SpeedAudioCacheStore {
                 preservePitch: speedConfig.preservePitch,
                 onProgress: onProgress
             )
-            try Self.atomicReplace(tempURL: tempURL, destinationURL: targetURL, fileManager: fileManager)
+            try Self.atomicReplace(tempURL: tempURL, destinationURL: targetURL, fileManager: fm)
             return targetURL
         }
 
@@ -187,11 +188,12 @@ public actor SpeedAudioCacheStore {
         guard let decoder = oggDecoder else {
             throw AudioDecodeError.missingOggDecoderBackend
         }
-        let decodedURL = try await deduplicatedTask(id: pcmName) { [fileManager, cacheDirectory] in
+        let decodedURL = try await deduplicatedTask(id: pcmName) { [cacheDirectory] in
+            let fm = FileManager.default
             let tempURL = cacheDirectory.appendingPathComponent(".\(UUID().uuidString).tmp.caf")
-            defer { try? fileManager.removeItem(at: tempURL) }
+            defer { try? fm.removeItem(at: tempURL) }
             _ = try await decoder.decodeToPCM(sourceOggURL: sourceOggURL, destinationCAFURL: tempURL)
-            try Self.atomicReplace(tempURL: tempURL, destinationURL: targetURL, fileManager: fileManager)
+            try Self.atomicReplace(tempURL: tempURL, destinationURL: targetURL, fileManager: fm)
             return targetURL
         }
         evictLRUIfNeeded(excluding: Set([decodedURL.lastPathComponent]))
