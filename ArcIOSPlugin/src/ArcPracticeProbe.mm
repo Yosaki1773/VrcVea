@@ -893,7 +893,7 @@ NSString* FormatMs(int32_t ms) {
 @interface NSException (ArcPracticeProbeTrace)
 - (instancetype)initWithName_arcProbe:(NSExceptionName)aName
                                reason:(NSString*)aReason
-                             userInfo:(NSDictionary*)aUserInfo NS_METHOD_FAMILY(init);
+                             userInfo:(NSDictionary*)aUserInfo;
 @end
 
 @implementation NSException (ArcPracticeProbeTrace)
