@@ -112,10 +112,18 @@ def verify_export(xcode_dir: Path) -> list[str]:
         if "@[UTTypeFolder]" not in picker_text:
             errors.append("iOSDocumentPicker.mm missing separated Folder UTType list")
 
-    # 5. Unity runtime layout sanity
-    for must_exist in ("Classes", "Data", "Libraries", "UnityFramework"):
+    # 5. Unity runtime & IL2CPP toolchain layout sanity
+    for must_exist in (
+        "Classes",
+        "Data",
+        "Libraries",
+        "UnityFramework",
+        "Il2CppOutputProject/IL2CPP/build/deploy_arm64/il2cpp",
+        "Il2CppOutputProject/IL2CPP/build/deploy_arm64/il2cpp-compile",
+        "Il2CppOutputProject/IL2CPP/build/deploy_arm64/bee_backend/mac-arm64/bee_backend",
+    ):
         if not (xcode_dir / must_exist).exists():
-            errors.append(f"Missing standard Unity iOS directory: {must_exist}")
+            errors.append(f"Missing required Unity iOS path: {must_exist}")
 
     return errors
 

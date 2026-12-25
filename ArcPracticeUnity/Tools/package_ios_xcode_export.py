@@ -73,16 +73,22 @@ def main() -> int:
 
     print(f"Packaging '{src_dir}' -> '{out_file}' ...")
     file_count = 0
+    packed_il2cpp = False
 
     with tarfile.open(out_file, "w:gz", compresslevel=6) as tf:
         for root, dirs, files in os.walk(src_dir):
             dirs.sort()
             files.sort()
-            # Skip any local Xcode build caches if user ever opened it in Xcode
-            dirs[:] = [d for d in dirs if d not in ("DerivedData", "build", "xcuserdata")]
+            cur = Path(root)
+            # Only skip top-level Xcode build output folders (never skip Il2CppOutputProject/IL2CPP/build!)
+            if cur == src_dir:
+                dirs[:] = [d for d in dirs if d not in ("DerivedData", "build", "Il2CppTempDirArtifacts")]
+            dirs[:] = [d for d in dirs if d != "xcuserdata"]
             for name in files:
-                full_path = Path(root) / name
+                full_path = cur / name
                 rel_path = full_path.relative_to(src_dir).as_posix()
+                if rel_path == "Il2CppOutputProject/IL2CPP/build/deploy_arm64/il2cpp":
+                    packed_il2cpp = True
                 arcname = f"ArcPractice-Xcode/{rel_path}"
                 info = tf.gettarinfo(str(full_path), arcname=arcname)
                 if is_posix_executable(full_path):
@@ -92,6 +98,10 @@ def main() -> int:
                 with full_path.open("rb") as f:
                     tf.addfile(info, f)
                 file_count += 1
+
+    if not packed_il2cpp:
+        print("ERROR: Expected Il2CppOutputProject/IL2CPP/build/deploy_arm64/il2cpp was not packed into archive!")
+        return 1
 
     digest = sha256_file(out_file)
     size_mb = out_file.stat().st_size / (1024 * 1024)

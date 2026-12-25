@@ -22,10 +22,10 @@ namespace ArcPractice.UI
     }
 
     /// <summary>
-    /// Authentic Arcaea PAUSED overlay (matching reference screenshot: full-width dark-violet frosted band,
-    /// PAUSED heading with side hairlines, 3 chamfered hexagonal buttons 返回/重试/退出, and bottom-right 练习 button)
-    /// plus the translucent blue-violet glass Practice Settings Panel (fusing ArcPrac &amp; Arcaea-practice-main
-    /// with a 1,536-bucket waveform A-B timeline, 0.01x rate control, pitch/flow/AutoPlay/offset/opacity controls).
+    /// Authentic Arcaea-styled PAUSED overlay (frosted full-width dark-violet band, GeosansLight PAUSED
+    /// heading with diamond ornament &amp; side hairlines, 2x-supersampled chamfered hex buttons 返回/重试/退出,
+    /// bottom-right 练习 button) + 45°-chamfered Arcaea crystal Practice Settings Panel with 1,536-bucket
+    /// waveform timeline, diamond-knob sliders, active-highlighted rate presets, and diamond-pip switches.
     /// </summary>
     public sealed class GameplayPauseAndPracticeOverlay
     {
@@ -33,6 +33,7 @@ namespace ArcPractice.UI
 
         private Font _titleFont;
         private Font _cjkFont;
+        private Font _numFont;
 
         // PAUSED Overlay
         private GameObject _pauseRoot;
@@ -53,6 +54,10 @@ namespace ArcPractice.UI
         private InputField _endInput;
         private Text _rateValueText;
         private Slider _rateSlider;
+        private readonly int[] _ratePresetValues = { 50, 80, 100, 120, 150 };
+        private Image[] _ratePresetImages;
+        private Text[] _ratePresetTexts;
+
         private Text _scrollValueText;
         private Slider _scrollSlider;
         private Text _offsetValueText;
@@ -61,13 +66,24 @@ namespace ArcPractice.UI
         private Slider _opacitySlider;
 
         private Image _loopBtnImg;
+        private Image _loopPipImg;
         private Text _loopBtnText;
+        private Text _loopStateText;
+
         private Image _autoBtnImg;
+        private Image _autoPipImg;
         private Text _autoBtnText;
+        private Text _autoStateText;
+
         private Image _pitchBtnImg;
+        private Image _pitchPipImg;
         private Text _pitchBtnText;
+        private Text _pitchStateText;
+
         private Image _flowBtnImg;
+        private Image _flowPipImg;
         private Text _flowBtnText;
+        private Text _flowStateText;
 
         private GameObject _endPracticeBtnGo;
         private GameObject _busyBannerGo;
@@ -94,12 +110,13 @@ namespace ArcPractice.UI
 
         public bool IsPauseOverlayVisible => _pauseRoot != null && _pauseRoot.activeSelf;
         public bool IsPracticePanelVisible => _practicePanelRoot != null && _practicePanelRoot.activeSelf;
-        public float SavedPanelOpacity => Mathf.Clamp(PlayerPrefs.GetFloat(PrefKeyOpacity, 0.86f), 0.45f, 0.98f);
+        public float SavedPanelOpacity => Mathf.Clamp(PlayerPrefs.GetFloat(PrefKeyOpacity, 0.88f), 0.45f, 0.98f);
 
-        public void Initialize(Transform canvasRoot, Font titleFont, Font cjkFont)
+        public void Initialize(Transform canvasRoot, Font titleFont, Font cjkFont, Font numericFont = null)
         {
             _titleFont = titleFont ?? cjkFont;
             _cjkFont = cjkFont ?? titleFont;
+            _numFont = numericFont ?? _titleFont ?? _cjkFont;
 
             BuildPauseOverlay(canvasRoot);
             BuildPracticePanel(canvasRoot);
@@ -195,50 +212,65 @@ namespace ArcPractice.UI
             var overlay = CreateRect(root, "PauseOverlay", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _pauseRoot = overlay.gameObject;
             var dim = _pauseRoot.AddComponent<Image>();
-            dim.color = new Color(0.04f, 0.03f, 0.08f, 0.44f);
+            dim.color = new Color(0.04f, 0.03f, 0.09f, 0.46f);
             dim.raycastTarget = true;
 
-            // Central full-width frosted horizontal band matching reference [Image #12]
+            // Central full-width frosted dark-violet horizontal band
             var band = CreateRect(overlay, "PauseBand",
                 new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, 34f), new Vector2(0f, 242f));
+                new Vector2(0f, 34f), new Vector2(0f, 246f));
             var bandBg = band.gameObject.AddComponent<Image>();
-            bandBg.color = new Color(0.11f, 0.08f, 0.17f, 0.72f);
+            bandBg.color = new Color(0.11f, 0.08f, 0.18f, 0.78f);
             bandBg.raycastTarget = false;
 
-            // Thin luminous top & bottom horizontal hairline borders
+            // Delicate top & bottom double-hairline borders
             var topLine = CreateRect(band, "TopBorder", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 1.8f));
-            topLine.gameObject.AddComponent<Image>().color = new Color(0.92f, 0.90f, 1f, 0.42f);
-            var botLine = CreateRect(band, "BottomBorder", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.8f));
-            botLine.gameObject.AddComponent<Image>().color = new Color(0.92f, 0.90f, 1f, 0.42f);
+            topLine.gameObject.AddComponent<Image>().color = new Color(0.92f, 0.90f, 1f, 0.52f);
+            var topInner = CreateRect(band, "TopInner", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -5f), new Vector2(0f, 1f));
+            topInner.gameObject.AddComponent<Image>().color = new Color(0.84f, 0.80f, 0.96f, 0.16f);
 
-            // Subtle geometric glow behind PAUSED
-            var glow = CreateRect(band, "CenterGlow", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 36f), new Vector2(540f, 82f));
-            var glowImg = glow.gameObject.AddComponent<Image>();
-            glowImg.color = new Color(0.46f, 0.34f, 0.66f, 0.18f);
+            var botLine = CreateRect(band, "BottomBorder", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.8f));
+            botLine.gameObject.AddComponent<Image>().color = new Color(0.92f, 0.90f, 1f, 0.52f);
+            var botInner = CreateRect(band, "BottomInner", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 5f), new Vector2(0f, 1f));
+            botInner.gameObject.AddComponent<Image>().color = new Color(0.84f, 0.80f, 0.96f, 0.16f);
+
+            // Subtle crystal diamond aura behind PAUSED
+            var glowDia = CreateRect(band, "CenterDiamondAura", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 58f), new Vector2(116f, 116f));
+            var glowImg = glowDia.gameObject.AddComponent<Image>();
+            glowImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            glowImg.color = new Color(0.52f, 0.40f, 0.76f, 0.14f);
             glowImg.raycastTarget = false;
 
-            // PAUSED heading + left & right thin white lines
-            var pausedTitle = CreateText(band, "PausedHeading", "PAUSED", _titleFont, 46, TextAnchor.MiddleCenter, new Color(0.97f, 0.97f, 1f, 0.96f));
+            // PAUSED heading + luminous side rules with diamond endpoints
+            var pausedTitle = CreateText(band, "PausedHeading", "PAUSED", _titleFont, 46, TextAnchor.MiddleCenter, new Color(0.98f, 0.98f, 1f, 0.98f));
             AddShadow(pausedTitle);
             pausedTitle.rectTransform.anchorMin = pausedTitle.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
             pausedTitle.rectTransform.anchoredPosition = new Vector2(0f, 62f);
-            pausedTitle.rectTransform.sizeDelta = new Vector2(260f, 64f);
+            pausedTitle.rectTransform.sizeDelta = new Vector2(280f, 64f);
 
-            var leftRule = CreateRect(band, "LeftRule", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-108f, 62f), new Vector2(280f, 1.5f));
-            leftRule.gameObject.AddComponent<Image>().color = new Color(1f, 1f, 1f, 0.52f);
-            var rightRule = CreateRect(band, "RightRule", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 0.5f), new Vector2(108f, 62f), new Vector2(280f, 1.5f));
-            rightRule.gameObject.AddComponent<Image>().color = new Color(1f, 1f, 1f, 0.52f);
+            var leftRule = CreateRect(band, "LeftRule", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-114f, 62f), new Vector2(300f, 1.5f));
+            leftRule.gameObject.AddComponent<Image>().color = new Color(0.95f, 0.93f, 1f, 0.56f);
+            var leftPip = CreateRect(band, "LeftPip", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-114f, 62f), new Vector2(8f, 8f));
+            var lpImg = leftPip.gameObject.AddComponent<Image>();
+            lpImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            lpImg.color = new Color(0.95f, 0.93f, 1f, 0.85f);
 
-            // 3 chamfered hexagonal buttons: 返回 (highlighted white border), 重试, 退出
-            _resumeBtn = CreateHexButton(band, "BtnResume", "返回", new Vector2(-300f, -32f), new Vector2(260f, 62f), HexagonUiFactory.GetPrimaryHexSprite(), 22, () => ResumeRequested?.Invoke());
-            _retryBtn = CreateHexButton(band, "BtnRetry", "重试", new Vector2(0f, -32f), new Vector2(260f, 62f), HexagonUiFactory.GetSecondaryHexSprite(), 22, () => RetryRequested?.Invoke());
-            _exitBtn = CreateHexButton(band, "BtnExit", "退出", new Vector2(300f, -32f), new Vector2(260f, 62f), HexagonUiFactory.GetSecondaryHexSprite(), 22, () => ExitToLibraryRequested?.Invoke());
+            var rightRule = CreateRect(band, "RightRule", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 0.5f), new Vector2(114f, 62f), new Vector2(300f, 1.5f));
+            rightRule.gameObject.AddComponent<Image>().color = new Color(0.95f, 0.93f, 1f, 0.56f);
+            var rightPip = CreateRect(band, "RightPip", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(114f, 62f), new Vector2(8f, 8f));
+            var rpImg = rightPip.gameObject.AddComponent<Image>();
+            rpImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            rpImg.color = new Color(0.95f, 0.93f, 1f, 0.85f);
 
-            // Bottom-right hexagonal 练习 button (exact position from [Image #12]!)
+            // 3 retina 2x-supersampled chamfered hexagonal buttons
+            _resumeBtn = CreateHexButton(band, "BtnResume", "返回", new Vector2(-304f, -32f), new Vector2(264f, 64f), HexagonUiFactory.GetPrimaryHexSprite(), 22, () => ResumeRequested?.Invoke());
+            _retryBtn = CreateHexButton(band, "BtnRetry", "重试", new Vector2(0f, -32f), new Vector2(264f, 64f), HexagonUiFactory.GetSecondaryHexSprite(), 22, () => RetryRequested?.Invoke());
+            _exitBtn = CreateHexButton(band, "BtnExit", "退出", new Vector2(304f, -32f), new Vector2(264f, 64f), HexagonUiFactory.GetSecondaryHexSprite(), 22, () => ExitToLibraryRequested?.Invoke());
+
+            // Bottom-right hexagonal 练习 button
             var pracRect = CreateRect(overlay, "BtnPracticeEntry",
                 new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f),
-                new Vector2(-28f, 24f), new Vector2(184f, 56f));
+                new Vector2(-28f, 24f), new Vector2(192f, 56f));
             var pracImg = pracRect.gameObject.AddComponent<Image>();
             pracImg.sprite = HexagonUiFactory.GetPracticeHexSprite();
             pracImg.type = Image.Type.Simple;
@@ -248,11 +280,11 @@ namespace ArcPractice.UI
             AddShadow(pracTxt);
             StretchFull(pracTxt.rectTransform);
 
-            // Subtle bottom-left status readout when practice mode is active
+            // Bottom-left practice status readout
             var badgeRect = CreateRect(overlay, "PausePracticeBadge",
                 new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
                 new Vector2(28f, 28f), new Vector2(820f, 36f));
-            _pausePracticeBadgeText = CreateText(badgeRect, "Text", "", _cjkFont, 16, TextAnchor.MiddleLeft, new Color(0.88f, 0.93f, 1f, 0.94f));
+            _pausePracticeBadgeText = CreateText(badgeRect, "Text", "", _cjkFont, 16, TextAnchor.MiddleLeft, new Color(0.88f, 0.94f, 1f, 0.96f));
             AddShadow(_pausePracticeBadgeText);
             StretchFull(_pausePracticeBadgeText.rectTransform);
             _pausePracticeBadgeText.gameObject.SetActive(false);
@@ -263,32 +295,51 @@ namespace ArcPractice.UI
             var panelRoot = CreateRect(root, "PracticeSettingsPanel", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _practicePanelRoot = panelRoot.gameObject;
             _practiceBackdropImage = _practicePanelRoot.AddComponent<Image>();
-            _practiceBackdropImage.color = new Color(0.11f, 0.09f, 0.21f, 0.62f);
+            _practiceBackdropImage.color = new Color(0.08f, 0.06f, 0.16f, 0.56f);
             _practiceBackdropImage.raycastTarget = true;
 
-            // Main translucent blue-violet glass card (keeps frozen 3D track visible behind it during live scrubbing!)
+            // Main 45°-chamfered Arcaea dark crystal glass panel (9-sliced SDF, razor-sharp bevel!)
             var card = CreateRect(panelRoot, "GlassCard",
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(1060f, 640f));
+                Vector2.zero, new Vector2(1076f, 646f));
             _practicePanelGroup = card.gameObject.AddComponent<CanvasGroup>();
             var cardBg = card.gameObject.AddComponent<Image>();
-            cardBg.color = new Color(0.12f, 0.10f, 0.22f, 0.88f);
-            var cardOutline = card.gameObject.AddComponent<Outline>();
-            cardOutline.effectColor = new Color(0.82f, 0.76f, 0.96f, 0.55f);
-            cardOutline.effectDistance = new Vector2(1.5f, -1.5f);
+            cardBg.sprite = HexagonUiFactory.GetGlassPanelSprite();
+            cardBg.type = Image.Type.Sliced;
+            cardBg.color = Color.white;
 
-            // Header
-            var heading = CreateText(card, "Title", "练习设置", _cjkFont, 26, TextAnchor.MiddleLeft, Color.white);
+            // Chamfered Arcaea dialog top header bar (matches dialog_v2/top.png geometry!)
+            var headerBar = CreateRect(card, "HeaderBar",
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -2f), new Vector2(-4f, 54f));
+            var headerImg = headerBar.gameObject.AddComponent<Image>();
+            headerImg.sprite = HexagonUiFactory.GetHeaderBarSprite();
+            headerImg.type = Image.Type.Sliced;
+
+            var titlePip = CreateRect(headerBar, "TitlePip",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(32f, 0f), new Vector2(12f, 12f));
+            var titlePipImg = titlePip.gameObject.AddComponent<Image>();
+            titlePipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            titlePipImg.color = new Color(0.68f, 0.90f, 1f, 1f);
+
+            var heading = CreateText(headerBar, "Title", "练习设置", _cjkFont, 24, TextAnchor.MiddleLeft, Color.white);
             AddShadow(heading);
-            SetTopLeft(heading.rectTransform, 28f, -16f, 220f, 36f);
+            SetTopLeft(heading.rectTransform, 48f, -8f, 130f, 38f);
 
-            var subtitle = CreateText(card, "Subtitle", "拖动波形或顶部 A / B 手柄实时预览 3D 谱面 · 应用修改后返回暂停界面，继续后从 A 前 3 秒预备段开始", _cjkFont, 14, TextAnchor.MiddleLeft, new Color(0.84f, 0.82f, 0.94f, 0.90f));
-            SetTopLeft(subtitle.rectTransform, 160f, -20f, 870f, 28f);
+            var engTag = CreateText(headerBar, "EngTag", "PRACTICE", _titleFont, 15, TextAnchor.MiddleLeft, new Color(0.74f, 0.80f, 0.98f, 0.78f));
+            SetTopLeft(engTag.rectTransform, 154f, -11f, 110f, 34f);
 
-            // 1,536-Bucket Interactive Waveform A-B Timeline
+            var subtitle = CreateText(headerBar, "Subtitle", "拖动波形 / A·B 手柄实时预览 3D 轨道 · 应用后返回暂停界面，继续即从 A 前 3.0s 预备开始", _cjkFont, 13, TextAnchor.MiddleRight, new Color(0.84f, 0.82f, 0.95f, 0.88f));
+            subtitle.rectTransform.anchorMin = new Vector2(0.24f, 0f);
+            subtitle.rectTransform.anchorMax = new Vector2(1f, 1f);
+            subtitle.rectTransform.offsetMin = Vector2.zero;
+            subtitle.rectTransform.offsetMax = new Vector2(-28f, 0f);
+
+            // 1,536-Bucket High-Precision Interactive Waveform A-B Timeline
             var waveRect = CreateRect(card, "WaveformTimeline",
                 new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
-                new Vector2(0f, -58f), new Vector2(-56f, 112f));
+                new Vector2(0f, -66f), new Vector2(-56f, 118f));
             var waveImg = waveRect.gameObject.AddComponent<RawImage>();
             waveImg.raycastTarget = true;
             _timelineWidget = waveRect.gameObject.AddComponent<PracticeTimelineWidget>();
@@ -310,101 +361,115 @@ namespace ArcPractice.UI
                 UpdateReadoutText();
             };
 
-            _timelineReadoutText = CreateText(card, "TimelineReadout", "0:00.000 / 0:00.000", _cjkFont, 14, TextAnchor.MiddleLeft, new Color(0.86f, 0.92f, 1f, 0.92f));
-            SetTopLeft(_timelineReadoutText.rectTransform, 28f, -174f, 980f, 24f);
+            _timelineReadoutText = CreateText(card, "TimelineReadout", "0:00.000 / 0:00.000", _cjkFont, 14, TextAnchor.MiddleLeft, new Color(0.84f, 0.92f, 1f, 0.94f));
+            SetTopLeft(_timelineReadoutText.rectTransform, 30f, -188f, 1016f, 24f);
 
-            // Row 1: A Start & B End precise time editors + quick mark buttons
-            float rowY = -208f;
-            var aLabel = CreateText(card, "ALabel", "A 起点", _cjkFont, 17, TextAnchor.MiddleLeft, new Color(0.96f, 0.83f, 0.49f, 1f));
-            SetTopLeft(aLabel.rectTransform, 28f, rowY, 68f, 38f);
-            _startInput = CreateTimeInput(card, "StartInput", new Vector2(100f, rowY), new Vector2(138f, 38f), text => OnTimeInputEdited(true, text));
-            CreateMiniButton(card, "A−1s", new Vector2(246f, rowY), new Vector2(56f, 38f), () => NudgeMarker(true, -1000.0));
-            CreateMiniButton(card, "A+1s", new Vector2(308f, rowY), new Vector2(56f, 38f), () => NudgeMarker(true, +1000.0));
-            CreateMiniButton(card, "设为当前", new Vector2(370f, rowY), new Vector2(92f, 38f), () => SetMarkerToCurrent(true));
+            // Row 1: A Start & B End precise chamfered crystal editors + nudge chips
+            float rowY = -220f;
+            CreateAccentPip(card, new Vector2(34f, rowY - 19f), new Color(0.97f, 0.84f, 0.48f, 1f));
+            var aLabel = CreateText(card, "ALabel", "A 起点", _cjkFont, 16, TextAnchor.MiddleLeft, new Color(0.98f, 0.86f, 0.54f, 1f));
+            SetTopLeft(aLabel.rectTransform, 46f, rowY, 64f, 38f);
+            _startInput = CreateTimeInput(card, "StartInput", new Vector2(110f, rowY), new Vector2(138f, 38f), new Color(0.97f, 0.84f, 0.48f, 0.85f), text => OnTimeInputEdited(true, text));
+            CreateMiniChip(card, "A−1s", new Vector2(256f, rowY), new Vector2(58f, 38f), () => NudgeMarker(true, -1000.0), useNumericFont: true);
+            CreateMiniChip(card, "A+1s", new Vector2(320f, rowY), new Vector2(58f, 38f), () => NudgeMarker(true, +1000.0), useNumericFont: true);
+            CreateMiniChip(card, "设为当前", new Vector2(384f, rowY), new Vector2(92f, 38f), () => SetMarkerToCurrent(true));
 
-            var bLabel = CreateText(card, "BLabel", "B 终点", _cjkFont, 17, TextAnchor.MiddleLeft, new Color(0.86f, 0.56f, 0.98f, 1f));
-            SetTopLeft(bLabel.rectTransform, 520f, rowY, 68f, 38f);
-            _endInput = CreateTimeInput(card, "EndInput", new Vector2(592f, rowY), new Vector2(138f, 38f), text => OnTimeInputEdited(false, text));
-            CreateMiniButton(card, "B−1s", new Vector2(738f, rowY), new Vector2(56f, 38f), () => NudgeMarker(false, -1000.0));
-            CreateMiniButton(card, "B+1s", new Vector2(800f, rowY), new Vector2(56f, 38f), () => NudgeMarker(false, +1000.0));
-            CreateMiniButton(card, "设为当前", new Vector2(862f, rowY), new Vector2(92f, 38f), () => SetMarkerToCurrent(false));
+            CreateAccentPip(card, new Vector2(548f, rowY - 19f), new Color(0.89f, 0.56f, 0.99f, 1f));
+            var bLabel = CreateText(card, "BLabel", "B 终点", _cjkFont, 16, TextAnchor.MiddleLeft, new Color(0.90f, 0.62f, 1f, 1f));
+            SetTopLeft(bLabel.rectTransform, 560f, rowY, 64f, 38f);
+            _endInput = CreateTimeInput(card, "EndInput", new Vector2(624f, rowY), new Vector2(138f, 38f), new Color(0.89f, 0.56f, 0.99f, 0.85f), text => OnTimeInputEdited(false, text));
+            CreateMiniChip(card, "B−1s", new Vector2(770f, rowY), new Vector2(58f, 38f), () => NudgeMarker(false, -1000.0), useNumericFont: true);
+            CreateMiniChip(card, "B+1s", new Vector2(834f, rowY), new Vector2(58f, 38f), () => NudgeMarker(false, +1000.0), useNumericFont: true);
+            CreateMiniChip(card, "设为当前", new Vector2(898f, rowY), new Vector2(92f, 38f), () => SetMarkerToCurrent(false));
 
-            // Row 2: Playback Rate (0.25x .. 2.00x, 0.01x step) + presets
-            rowY = -260f;
-            _rateValueText = CreateText(card, "RateLabel", "倍率 1.00×", _cjkFont, 17, TextAnchor.MiddleLeft, Color.white);
-            SetTopLeft(_rateValueText.rectTransform, 28f, rowY, 120f, 36f);
-            CreateMiniButton(card, "−0.01", new Vector2(150f, rowY), new Vector2(64f, 36f), () => SetDraftRate(_draft.RateCenti - 1));
-            _rateSlider = CreateStyledSlider(card, "RateSlider", new Vector2(222f, rowY - 4f), new Vector2(340f, 28f), 25, 200, true, v => SetDraftRate(Mathf.RoundToInt(v)));
-            CreateMiniButton(card, "+0.01", new Vector2(570f, rowY), new Vector2(64f, 36f), () => SetDraftRate(_draft.RateCenti + 1));
+            CreateSectionDivider(card, -268f);
 
-            int[] presets = { 50, 80, 100, 120, 150 };
-            for (int i = 0; i < presets.Length; i++)
+            // Row 2: Playback Rate (0.25x .. 2.00x, 0.01x step) + highlighted preset chips
+            rowY = -280f;
+            _rateValueText = CreateText(card, "RateLabel", "倍率 1.00×", _cjkFont, 16, TextAnchor.MiddleLeft, Color.white);
+            SetTopLeft(_rateValueText.rectTransform, 30f, rowY, 122f, 36f);
+            CreateMiniChip(card, "−0.01", new Vector2(154f, rowY), new Vector2(64f, 36f), () => SetDraftRate(_draft.RateCenti - 1), useNumericFont: true);
+            _rateSlider = CreateStyledSlider(card, "RateSlider", new Vector2(228f, rowY - 4f), new Vector2(334f, 28f), 25, 200, true, v => SetDraftRate(Mathf.RoundToInt(v)), new Color(0.55f, 0.84f, 0.98f, 1f));
+            CreateMiniChip(card, "+0.01", new Vector2(572f, rowY), new Vector2(64f, 36f), () => SetDraftRate(_draft.RateCenti + 1), useNumericFont: true);
+
+            _ratePresetImages = new Image[_ratePresetValues.Length];
+            _ratePresetTexts = new Text[_ratePresetValues.Length];
+            for (int i = 0; i < _ratePresetValues.Length; i++)
             {
-                int preset = presets[i];
-                CreateMiniButton(card, $"{preset / 100.0:0.00}×", new Vector2(654f + i * 74f, rowY), new Vector2(68f, 36f), () => SetDraftRate(preset));
+                int preset = _ratePresetValues[i];
+                var btn = CreateMiniChip(card, $"{preset / 100.0:0.00}×", new Vector2(656f + i * 78f, rowY), new Vector2(72f, 36f), () => SetDraftRate(preset), useNumericFont: true);
+                _ratePresetImages[i] = btn.GetComponent<Image>();
+                _ratePresetTexts[i] = btn.GetComponentInChildren<Text>();
             }
 
             // Row 3: Scroll Speed (1.0 .. 6.5) & Original-Speed Baseline Device Offset (-300 .. +300 ms)
-            rowY = -312f;
-            _scrollValueText = CreateText(card, "ScrollLabel", "流速 4.5", _cjkFont, 17, TextAnchor.MiddleLeft, Color.white);
-            SetTopLeft(_scrollValueText.rectTransform, 28f, rowY, 104f, 36f);
-            CreateMiniButton(card, "−", new Vector2(136f, rowY), new Vector2(44f, 36f), () => SetDraftScroll(_draft.BaseScrollSpeed - 0.1f));
-            _scrollSlider = CreateStyledSlider(card, "ScrollSlider", new Vector2(188f, rowY - 4f), new Vector2(220f, 28f), 10, 65, true, v => SetDraftScroll(v / 10f));
-            CreateMiniButton(card, "+", new Vector2(416f, rowY), new Vector2(44f, 36f), () => SetDraftScroll(_draft.BaseScrollSpeed + 0.1f));
+            rowY = -330f;
+            _scrollValueText = CreateText(card, "ScrollLabel", "流速 4.5", _cjkFont, 16, TextAnchor.MiddleLeft, Color.white);
+            SetTopLeft(_scrollValueText.rectTransform, 30f, rowY, 108f, 36f);
+            CreateMiniChip(card, "−", new Vector2(142f, rowY), new Vector2(44f, 36f), () => SetDraftScroll(_draft.BaseScrollSpeed - 0.1f), useNumericFont: true);
+            _scrollSlider = CreateStyledSlider(card, "ScrollSlider", new Vector2(196f, rowY - 4f), new Vector2(216f, 28f), 10, 65, true, v => SetDraftScroll(v / 10f), new Color(0.74f, 0.64f, 0.98f, 1f));
+            CreateMiniChip(card, "+", new Vector2(422f, rowY), new Vector2(44f, 36f), () => SetDraftScroll(_draft.BaseScrollSpeed + 0.1f), useNumericFont: true);
 
-            _offsetValueText = CreateText(card, "OffsetLabel", "原速延迟 0ms", _cjkFont, 16, TextAnchor.MiddleLeft, Color.white);
-            SetTopLeft(_offsetValueText.rectTransform, 496f, rowY, 210f, 36f);
-            CreateMiniButton(card, "−5", new Vector2(710f, rowY), new Vector2(46f, 36f), () => SetDraftOffset(_draft.UserBaseOffsetMs - 5.0));
-            _offsetSlider = CreateStyledSlider(card, "OffsetSlider", new Vector2(764f, rowY - 4f), new Vector2(210f, 28f), -300, 300, true, v => SetDraftOffset(v));
-            CreateMiniButton(card, "+5", new Vector2(982f, rowY), new Vector2(46f, 36f), () => SetDraftOffset(_draft.UserBaseOffsetMs + 5.0));
+            _offsetValueText = CreateText(card, "OffsetLabel", "原速延迟 0ms", _cjkFont, 15, TextAnchor.MiddleLeft, Color.white);
+            SetTopLeft(_offsetValueText.rectTransform, 502f, rowY, 214f, 36f);
+            CreateMiniChip(card, "−5", new Vector2(720f, rowY), new Vector2(46f, 36f), () => SetDraftOffset(_draft.UserBaseOffsetMs - 5.0), useNumericFont: true);
+            _offsetSlider = CreateStyledSlider(card, "OffsetSlider", new Vector2(776f, rowY - 4f), new Vector2(212f, 28f), -300, 300, true, v => SetDraftOffset(v), new Color(0.84f, 0.64f, 0.96f, 1f));
+            CreateMiniChip(card, "+5", new Vector2(998f, rowY), new Vector2(46f, 36f), () => SetDraftOffset(_draft.UserBaseOffsetMs + 5.0), useNumericFont: true);
 
-            // Row 4 & 5: 2x2 Practice Toggle Switches
-            rowY = -368f;
-            CreateToggleChip(card, "LoopToggle", new Vector2(28f, rowY), new Vector2(486f, 44f), out _loopBtnImg, out _loopBtnText, () => { _draft.LoopEnabled = !_draft.LoopEnabled; SyncToggleVisuals(); });
-            CreateToggleChip(card, "AutoToggle", new Vector2(546f, rowY), new Vector2(486f, 44f), out _autoBtnImg, out _autoBtnText, () => { _draft.AutoPlayEnabled = !_draft.AutoPlayEnabled; SyncToggleVisuals(); });
+            CreateSectionDivider(card, -376f);
 
-            rowY = -422f;
-            CreateToggleChip(card, "PitchToggle", new Vector2(28f, rowY), new Vector2(486f, 44f), out _pitchBtnImg, out _pitchBtnText, () => { _draft.PreservePitch = !_draft.PreservePitch; SyncToggleVisuals(); });
-            CreateToggleChip(card, "FlowToggle", new Vector2(546f, rowY), new Vector2(486f, 44f), out _flowBtnImg, out _flowBtnText, () => { _draft.ScrollFollowsRate = !_draft.ScrollFollowsRate; SyncToggleVisuals(); });
+            // Row 4 & 5: 2x2 Crystal Toggle Switches with glowing diamond status pips
+            rowY = -388f;
+            CreateToggleChip(card, "LoopToggle", new Vector2(28f, rowY), new Vector2(496f, 46f), out _loopBtnImg, out _loopPipImg, out _loopBtnText, out _loopStateText, () => { _draft.LoopEnabled = !_draft.LoopEnabled; SyncToggleVisuals(); });
+            CreateToggleChip(card, "AutoToggle", new Vector2(552f, rowY), new Vector2(496f, 46f), out _autoBtnImg, out _autoPipImg, out _autoBtnText, out _autoStateText, () => { _draft.AutoPlayEnabled = !_draft.AutoPlayEnabled; SyncToggleVisuals(); });
+
+            rowY = -444f;
+            CreateToggleChip(card, "PitchToggle", new Vector2(28f, rowY), new Vector2(496f, 46f), out _pitchBtnImg, out _pitchPipImg, out _pitchBtnText, out _pitchStateText, () => { _draft.PreservePitch = !_draft.PreservePitch; SyncToggleVisuals(); });
+            CreateToggleChip(card, "FlowToggle", new Vector2(552f, rowY), new Vector2(496f, 46f), out _flowBtnImg, out _flowPipImg, out _flowBtnText, out _flowStateText, () => { _draft.ScrollFollowsRate = !_draft.ScrollFollowsRate; SyncToggleVisuals(); });
 
             // Row 6: Panel Opacity Slider (persisted, safe minimum 45%)
-            rowY = -480f;
-            _opacityValueText = CreateText(card, "OpacityLabel", "面板不透明度 86%", _cjkFont, 15, TextAnchor.MiddleLeft, new Color(0.86f, 0.84f, 0.95f, 0.92f));
-            SetTopLeft(_opacityValueText.rectTransform, 28f, rowY, 210f, 32f);
-            _opacitySlider = CreateStyledSlider(card, "OpacitySlider", new Vector2(246f, rowY - 3f), new Vector2(360f, 26f), 45, 98, true, v => SetDraftOpacity(v / 100f));
+            rowY = -504f;
+            _opacityValueText = CreateText(card, "OpacityLabel", "面板不透明度 88%", _cjkFont, 15, TextAnchor.MiddleLeft, new Color(0.86f, 0.84f, 0.96f, 0.92f));
+            SetTopLeft(_opacityValueText.rectTransform, 30f, rowY, 206f, 32f);
+            _opacitySlider = CreateStyledSlider(card, "OpacitySlider", new Vector2(244f, rowY - 3f), new Vector2(346f, 26f), 45, 98, true, v => SetDraftOpacity(v / 100f), new Color(0.68f, 0.78f, 0.98f, 1f));
 
-            var noteHint = CreateText(card, "DspHint", "1.00× 原音直通 · 非 1.00× 自动缓存高质量 Float32 变速音频", _cjkFont, 13, TextAnchor.MiddleRight, new Color(0.76f, 0.74f, 0.88f, 0.86f));
-            SetTopLeft(noteHint.rectTransform, 616f, rowY, 416f, 32f);
+            var noteHint = CreateText(card, "DspHint", "1.00× 原音直通 · 非 1.00× 自动缓存 Float32 变速音频", _cjkFont, 13, TextAnchor.MiddleRight, new Color(0.76f, 0.75f, 0.90f, 0.86f));
+            SetTopLeft(noteHint.rectTransform, 610f, rowY, 436f, 32f);
+
+            CreateSectionDivider(card, -546f);
 
             // Busy progress banner (shown while preparing speed audio cache)
             var busyRect = CreateRect(card, "BusyBanner",
                 new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
-                new Vector2(0f, 92f), new Vector2(560f, 36f));
+                new Vector2(0f, 92f), new Vector2(580f, 38f));
             _busyBannerGo = busyRect.gameObject;
-            busyRect.gameObject.AddComponent<Image>().color = new Color(0.24f, 0.19f, 0.42f, 0.94f);
+            var busyImg = busyRect.gameObject.AddComponent<Image>();
+            busyImg.sprite = HexagonUiFactory.GetMiniChipActiveSprite();
+            busyImg.type = Image.Type.Sliced;
             _busyBannerText = CreateText(busyRect, "Text", "正在准备变速音频缓存...", _cjkFont, 15, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(_busyBannerText);
             StretchFull(_busyBannerText.rectTransform);
             _busyBannerGo.SetActive(false);
 
-            // Footer Hexagonal Action Buttons: 取消 | 结束练习 (if active) | 应用修改
-            CreateHexButton(card, "BtnCancelPractice", "取消", new Vector2(-310f, -274f), new Vector2(236f, 54f), HexagonUiFactory.GetSecondaryHexSprite(), 20, () => CancelPracticeRequested?.Invoke());
-            var endBtn = CreateHexButton(card, "BtnEndPractice", "结束练习", new Vector2(0f, -274f), new Vector2(236f, 54f), HexagonUiFactory.GetSecondaryHexSprite(), 20, () => EndPracticeRequested?.Invoke());
+            // Footer Retina Hexagonal Action Buttons: 取消 | 结束练习 (if active) | 应用修改
+            CreateHexButton(card, "BtnCancelPractice", "取消", new Vector2(-318f, -274f), new Vector2(244f, 56f), HexagonUiFactory.GetSecondaryHexSprite(), 20, () => CancelPracticeRequested?.Invoke());
+            var endBtn = CreateHexButton(card, "BtnEndPractice", "结束练习", new Vector2(0f, -274f), new Vector2(244f, 56f), HexagonUiFactory.GetSecondaryHexSprite(), 20, () => EndPracticeRequested?.Invoke());
             _endPracticeBtnGo = endBtn.gameObject;
-            CreateHexButton(card, "BtnApplyPractice", "应用修改", new Vector2(310f, -274f), new Vector2(236f, 54f), HexagonUiFactory.GetPrimaryHexSprite(), 20, () => ApplyPracticeRequested?.Invoke(_draft));
+            CreateHexButton(card, "BtnApplyPractice", "应用修改", new Vector2(318f, -274f), new Vector2(244f, 56f), HexagonUiFactory.GetPrimaryHexSprite(), 20, () => ApplyPracticeRequested?.Invoke(_draft));
         }
 
         private void BuildStatusToast(Transform root)
         {
             var toastRect = CreateRect(root, "PracticeStatusToast",
                 new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
-                new Vector2(0f, -22f), new Vector2(340f, 40f));
+                new Vector2(0f, -20f), new Vector2(380f, 44f));
             _statusToastGo = toastRect.gameObject;
             var bg = _statusToastGo.AddComponent<Image>();
-            bg.color = new Color(0.14f, 0.11f, 0.24f, 0.86f);
+            bg.sprite = HexagonUiFactory.GetPracticeHexSprite();
+            bg.type = Image.Type.Simple;
             bg.raycastTarget = false;
-            var outline = _statusToastGo.AddComponent<Outline>();
-            outline.effectColor = new Color(0.80f, 0.72f, 0.96f, 0.65f);
             _statusToastText = CreateText(toastRect, "Text", "", _cjkFont, 16, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(_statusToastText);
             StretchFull(_statusToastText.rectTransform);
             _statusToastGo.SetActive(false);
         }
@@ -431,7 +496,7 @@ namespace ArcPractice.UI
         {
             double spanSec = Math.Max(0.0, (_draft.SegmentEndMs - _draft.SegmentStartMs) / 1000.0);
             _timelineReadoutText.text =
-                $"预览位置 {FormatTime(_previewCursorMs)} / {FormatTime(_chartDurationMs)}   |   片段长度 {spanSec:F3}s   |   起点前预备 3.000s 现实墙钟";
+                $"预览位置 {FormatTime(_previewCursorMs)} / {FormatTime(_chartDurationMs)}   ·   片段长度 {spanSec:F3}s   ·   起点前预备 3.000s 现实墙钟";
         }
 
         private void UpdateRateScrollOffsetLabels()
@@ -442,21 +507,39 @@ namespace ArcPractice.UI
             double effOffset = HighRefreshClock.ComputeEffectiveDeviceOffsetMs(_draft.UserBaseOffsetMs, 0.0, rate);
             _offsetValueText.text = $"原速延迟 {_draft.UserBaseOffsetMs:+0;-0;0}ms (现 {effOffset:+0;-0;0})";
             _opacityValueText.text = $"面板不透明度 {Mathf.RoundToInt(_draft.PanelOpacity * 100f)}%";
+
+            if (_ratePresetImages != null)
+            {
+                for (int i = 0; i < _ratePresetValues.Length; i++)
+                {
+                    bool active = _draft.RateCenti == _ratePresetValues[i];
+                    _ratePresetImages[i].sprite = active ? HexagonUiFactory.GetMiniChipActiveSprite() : HexagonUiFactory.GetMiniChipSprite();
+                    if (_ratePresetTexts != null && _ratePresetTexts[i] != null)
+                        _ratePresetTexts[i].color = active ? Color.white : new Color(0.86f, 0.84f, 0.96f, 0.92f);
+                }
+            }
         }
 
         private void SyncToggleVisuals()
         {
-            SetChipVisual(_loopBtnImg, _loopBtnText, _draft.LoopEnabled, $"A → B 循环：{(_draft.LoopEnabled ? "开启" : "关闭")}");
-            SetChipVisual(_autoBtnImg, _autoBtnText, _draft.AutoPlayEnabled, $"自动播放 (AutoPlay)：{(_draft.AutoPlayEnabled ? "开启" : "关闭")}");
-            SetChipVisual(_pitchBtnImg, _pitchBtnText, _draft.PreservePitch, $"倍速音高：{(_draft.PreservePitch ? "保持原调 (Signalsmith)" : "随倍速变调 (Sinc)")}");
-            SetChipVisual(_flowBtnImg, _flowBtnText, !_draft.ScrollFollowsRate, $"谱面流速：{(_draft.ScrollFollowsRate ? "Note 同步变速" : "Note 流速不变")}");
+            SetChipVisual(_loopBtnImg, _loopPipImg, _loopBtnText, _loopStateText, _draft.LoopEnabled,
+                "A → B 片段循环", _draft.LoopEnabled ? "开启" : "关闭");
+            SetChipVisual(_autoBtnImg, _autoPipImg, _autoBtnText, _autoStateText, _draft.AutoPlayEnabled,
+                "自动播放 (AutoPlay)", _draft.AutoPlayEnabled ? "开启" : "关闭");
+            SetChipVisual(_pitchBtnImg, _pitchPipImg, _pitchBtnText, _pitchStateText, _draft.PreservePitch,
+                "倍速音高", _draft.PreservePitch ? "保持原调 (Signalsmith)" : "随倍速变调 (Sinc)");
+            SetChipVisual(_flowBtnImg, _flowPipImg, _flowBtnText, _flowStateText, !_draft.ScrollFollowsRate,
+                "谱面流速策略", _draft.ScrollFollowsRate ? "Note 同步变速" : "Note 流速恒定");
         }
 
-        private static void SetChipVisual(Image img, Text txt, bool active, string label)
+        private static void SetChipVisual(Image img, Image pip, Text labelTxt, Text stateTxt, bool active, string title, string state)
         {
             img.sprite = active ? HexagonUiFactory.GetToggleOnSprite() : HexagonUiFactory.GetToggleOffSprite();
-            txt.text = label;
-            txt.color = active ? Color.white : new Color(0.80f, 0.78f, 0.88f, 0.88f);
+            pip.color = active ? new Color(0.68f, 0.95f, 1.00f, 1f) : new Color(0.55f, 0.50f, 0.68f, 0.65f);
+            labelTxt.text = title;
+            labelTxt.color = active ? Color.white : new Color(0.80f, 0.78f, 0.90f, 0.86f);
+            stateTxt.text = state;
+            stateTxt.color = active ? new Color(0.76f, 0.96f, 1f, 1f) : new Color(0.70f, 0.67f, 0.82f, 0.80f);
         }
 
         private void SetDraftRate(int rateCenti)
@@ -503,7 +586,7 @@ namespace ArcPractice.UI
         {
             if (_practicePanelGroup != null) _practicePanelGroup.alpha = opacity;
             if (_practiceBackdropImage != null)
-                _practiceBackdropImage.color = new Color(0.10f, 0.08f, 0.20f, Mathf.Lerp(0.18f, 0.62f, (opacity - 0.45f) / 0.53f));
+                _practiceBackdropImage.color = new Color(0.08f, 0.06f, 0.16f, Mathf.Lerp(0.16f, 0.56f, (opacity - 0.45f) / 0.53f));
         }
 
         private void NudgeMarker(bool isStart, double deltaMs)
@@ -585,6 +668,28 @@ namespace ArcPractice.UI
             return $"{min}:{sec:D2}.{rem:D3}";
         }
 
+        private static void CreateAccentPip(Transform parent, Vector2 topLeftCenter, Color color)
+        {
+            var r = CreateRect(parent, "Pip", new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0.5f, 0.5f), topLeftCenter, new Vector2(10f, 10f));
+            var img = r.gameObject.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            img.color = color;
+            img.raycastTarget = false;
+        }
+
+        private static void CreateSectionDivider(Transform parent, float topY)
+        {
+            var left = CreateRect(parent, "DivL", new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(14f, topY), new Vector2(-42f, 1.2f));
+            left.gameObject.AddComponent<Image>().color = new Color(0.80f, 0.76f, 0.96f, 0.24f);
+            var right = CreateRect(parent, "DivR", new Vector2(0.5f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 0.5f), new Vector2(-14f, topY), new Vector2(-42f, 1.2f));
+            right.gameObject.AddComponent<Image>().color = new Color(0.80f, 0.76f, 0.96f, 0.24f);
+            var pip = CreateRect(parent, "DivPip", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(0f, topY), new Vector2(7f, 7f));
+            var img = pip.gameObject.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            img.color = new Color(0.84f, 0.80f, 0.98f, 0.55f);
+            img.raycastTarget = false;
+        }
+
         private Button CreateHexButton(Transform parent, string name, string label, Vector2 centerPos, Vector2 size, Sprite sprite, int fontSize, Action onClick)
         {
             var rect = CreateRect(parent, name, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), centerPos, size);
@@ -599,41 +704,73 @@ namespace ArcPractice.UI
             return btn;
         }
 
-        private void CreateToggleChip(Transform parent, string name, Vector2 topLeftPos, Vector2 size, out Image img, out Text txt, Action onClick)
+        private void CreateToggleChip(
+            Transform parent,
+            string name,
+            Vector2 topLeftPos,
+            Vector2 size,
+            out Image img,
+            out Image pipImg,
+            out Text labelTxt,
+            out Text stateTxt,
+            Action onClick)
         {
             var rect = CreateRect(parent, name, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size);
             img = rect.gameObject.AddComponent<Image>();
             img.sprite = HexagonUiFactory.GetToggleOffSprite();
+            img.type = Image.Type.Simple;
             var btn = rect.gameObject.AddComponent<Button>();
             btn.onClick.AddListener(() => onClick?.Invoke());
-            txt = CreateText(rect, "Label", "", _cjkFont, 16, TextAnchor.MiddleCenter, Color.white);
-            AddShadow(txt);
-            StretchFull(txt.rectTransform);
+
+            var pipRect = CreateRect(rect, "StatusPip",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(36f, 0f), new Vector2(12f, 12f));
+            pipImg = pipRect.gameObject.AddComponent<Image>();
+            pipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pipImg.raycastTarget = false;
+
+            labelTxt = CreateText(rect, "Label", "", _cjkFont, 15, TextAnchor.MiddleLeft, Color.white);
+            AddShadow(labelTxt);
+            labelTxt.rectTransform.anchorMin = new Vector2(0f, 0f);
+            labelTxt.rectTransform.anchorMax = new Vector2(0.54f, 1f);
+            labelTxt.rectTransform.offsetMin = new Vector2(54f, 0f);
+            labelTxt.rectTransform.offsetMax = Vector2.zero;
+
+            stateTxt = CreateText(rect, "State", "", _cjkFont, 15, TextAnchor.MiddleRight, Color.white);
+            AddShadow(stateTxt);
+            stateTxt.rectTransform.anchorMin = new Vector2(0.46f, 0f);
+            stateTxt.rectTransform.anchorMax = new Vector2(1f, 1f);
+            stateTxt.rectTransform.offsetMin = Vector2.zero;
+            stateTxt.rectTransform.offsetMax = new Vector2(-34f, 0f);
         }
 
-        private Button CreateMiniButton(Transform parent, string label, Vector2 topLeftPos, Vector2 size, Action onClick)
+        private Button CreateMiniChip(Transform parent, string label, Vector2 topLeftPos, Vector2 size, Action onClick, bool useNumericFont = false)
         {
             var rect = CreateRect(parent, "Btn_" + label, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size);
             var img = rect.gameObject.AddComponent<Image>();
-            img.color = new Color(0.26f, 0.21f, 0.40f, 0.88f);
-            var ol = rect.gameObject.AddComponent<Outline>();
-            ol.effectColor = new Color(0.76f, 0.68f, 0.94f, 0.55f);
+            img.sprite = HexagonUiFactory.GetMiniChipSprite();
+            img.type = Image.Type.Sliced;
             var btn = rect.gameObject.AddComponent<Button>();
             btn.onClick.AddListener(() => onClick?.Invoke());
-            var txt = CreateText(rect, "Text", label, _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            var txt = CreateText(rect, "Text", label, useNumericFont ? _numFont : _cjkFont, 14, TextAnchor.MiddleCenter, Color.white);
+            AddShadow(txt);
             StretchFull(txt.rectTransform);
             return btn;
         }
 
-        private InputField CreateTimeInput(Transform parent, string name, Vector2 topLeftPos, Vector2 size, Action<string> onEndEdit)
+        private InputField CreateTimeInput(Transform parent, string name, Vector2 topLeftPos, Vector2 size, Color accentColor, Action<string> onEndEdit)
         {
             var rect = CreateRect(parent, name, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size);
             var bg = rect.gameObject.AddComponent<Image>();
-            bg.color = new Color(0.08f, 0.06f, 0.14f, 0.92f);
-            var ol = rect.gameObject.AddComponent<Outline>();
-            ol.effectColor = new Color(0.78f, 0.70f, 0.96f, 0.65f);
+            bg.sprite = HexagonUiFactory.GetInputFieldSprite();
+            bg.type = Image.Type.Sliced;
 
-            var textComp = CreateText(rect, "Text", "0:00.000", _cjkFont, 16, TextAnchor.MiddleCenter, Color.white);
+            var accentBar = CreateRect(rect, "Accent", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(3f, 0f), new Vector2(3f, -12f));
+            var accImg = accentBar.gameObject.AddComponent<Image>();
+            accImg.color = accentColor;
+            accImg.raycastTarget = false;
+
+            var textComp = CreateText(rect, "Text", "0:00.000", _numFont, 17, TextAnchor.MiddleCenter, Color.white);
             textComp.supportRichText = false;
             StretchFull(textComp.rectTransform);
 
@@ -644,20 +781,24 @@ namespace ArcPractice.UI
             return input;
         }
 
-        private Slider CreateStyledSlider(Transform parent, string name, Vector2 topLeftPos, Vector2 size, float minVal, float maxVal, bool wholeNumbers, Action<float> onChanged)
+        private Slider CreateStyledSlider(Transform parent, string name, Vector2 topLeftPos, Vector2 size, float minVal, float maxVal, bool wholeNumbers, Action<float> onChanged, Color fillColor)
         {
             var rect = CreateRect(parent, name, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), topLeftPos, size);
-            var bg = CreateRect(rect, "Bg", new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(0f, 6f));
-            bg.gameObject.AddComponent<Image>().color = new Color(0.32f, 0.27f, 0.48f, 0.85f);
 
-            var fillArea = CreateRect(rect, "FillArea", new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(0f, 6f));
+            var bg = CreateRect(rect, "Bg", new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(0f, 5f));
+            bg.gameObject.AddComponent<Image>().color = new Color(0.28f, 0.23f, 0.44f, 0.88f);
+
+            var fillArea = CreateRect(rect, "FillArea", new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(0f, 5f));
             var fill = CreateRect(fillArea, "Fill", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
-            fill.gameObject.AddComponent<Image>().color = new Color(0.74f, 0.63f, 0.95f, 1f);
+            fill.gameObject.AddComponent<Image>().color = fillColor;
 
-            var handleArea = CreateRect(rect, "HandleArea", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
-            var handle = CreateRect(handleArea, "Handle", new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(16f, 22f));
+            var handleArea = CreateRect(rect, "HandleArea", new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(0f, 22f));
+            var handle = CreateRect(handleArea, "Handle", new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(22f, 0f));
             var handleImg = handle.gameObject.AddComponent<Image>();
-            handleImg.color = new Color(0.98f, 0.97f, 1f, 1f);
+            handleImg.sprite = HexagonUiFactory.GetDiamondKnobSprite();
+            handleImg.type = Image.Type.Simple;
+            handleImg.preserveAspect = true;
+            handleImg.color = Color.white;
 
             var slider = rect.gameObject.AddComponent<Slider>();
             slider.fillRect = fill;

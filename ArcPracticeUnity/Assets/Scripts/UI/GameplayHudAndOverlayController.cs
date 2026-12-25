@@ -144,19 +144,42 @@ namespace ArcPractice.UI
         private Text _shutterChartLabelText;
         private Text _shutterChartValueText;
 
-        // Result Screen Overlay
+        // Authentic Arcaea Result Screen Overlay (vulcanus.mp4 03:03 1:1 layout)
         private GameObject _resultRoot;
+        private RawImage _resultBgImage;
+        private AspectRatioFitter _resultBgFitter;
+        private Image _resultTopBarImage;
+        private Text _resultTopBarLabel;
+        private Image _resultHeaderBandImage;
+        private Image _resultDiffDiamondImage;
+        private Text _resultDiffRatingText;
+        private Text _resultDiffClassText;
+        private Text _resultMaxRecallLabel;
+        private Text _resultMaxRecallText;
+        private RawImage _resultJacketShadowImage;
         private RawImage _resultJacketImage;
+        private RawImage _resultHpFillImage;
+        private RawImage _resultHpGridImage;
+        private RawImage _resultHpGradeImage;
+        private Text _resultHpValueText;
+        private RawImage _resultClearBannerImage;
         private Text _resultTitleText;
         private Text _resultArtistText;
         private Text _resultClearTitleText;
+        private Image _resultScoreCardImage;
         private Text _resultScoreText;
+        private Text _resultSubBarLeftText;
+        private Text _resultSubBarRightText;
         private RawImage _resultGradeDiamondBg;
         private RawImage _resultGradeImage;
-        private Text _resultPureText;
-        private Text _resultFarText;
-        private Text _resultLostText;
-        private Text _resultMaxRecallText;
+        private Text _resultPureCountText;
+        private Text _resultPureSubText;
+        private Text _resultFarCountText;
+        private Text _resultFarSubText;
+        private Text _resultLostCountText;
+        private bool _resultIsDarkTheme;
+        private int _currentDifficultyRatingClass = 2;
+        private string _currentDifficultyLabel = "Future 10+";
 
         public event Action PauseToggleRequested;
         public event Action ReplayRequested;
@@ -267,8 +290,9 @@ namespace ArcPractice.UI
                 ApplyDisplayedScore((int)Math.Round(_rollValue));
             }
 
-            // Top-Left Recollection HP Bar
+            // Top-Left Recollection HP Bar (and Result Screen Vertical Recall Gauge)
             var hpFill = loader.LoadTexture(skin.HpBarFillPath, TextureWrapMode.Clamp, false) ?? loader.WhiteFallback;
+            var hpClearFill = loader.LoadTexture(skin.HpBarClearFillPath, TextureWrapMode.Clamp, false) ?? hpFill;
             var hpGrid = loader.LoadTexture(skin.HpBarGridPath, TextureWrapMode.Clamp, false);
             var hpGrade = loader.LoadTexture(skin.HpBarGradeOverlayPath, TextureWrapMode.Clamp, false);
             _hpFillImage.texture = hpFill;
@@ -276,6 +300,45 @@ namespace ArcPractice.UI
             _hpGridImage.gameObject.SetActive(hpGrid != null);
             _hpGradeImage.texture = hpGrade;
             _hpGradeImage.gameObject.SetActive(hpGrade != null);
+
+            if (_resultHpFillImage != null) _resultHpFillImage.texture = hpClearFill;
+            if (_resultHpGridImage != null) { _resultHpGridImage.texture = hpGrid; _resultHpGridImage.gameObject.SetActive(hpGrid != null); }
+            if (_resultHpGradeImage != null) { _resultHpGradeImage.texture = hpGrade; _resultHpGradeImage.gameObject.SetActive(hpGrade != null); }
+
+            // Result Screen crystal background & theme adaptation (Light vs Conflict/Lephon)
+            _resultIsDarkTheme = skin.Side.IsDarkTrackStyle();
+            _currentDifficultyRatingClass = difficultyRatingClass;
+            _currentDifficultyLabel = difficultyLabel ?? "Future 10";
+            string resBgPath = _resultIsDarkTheme
+                ? (skin.ResultBgDarkPath ?? skin.BackgroundPath)
+                : (skin.ResultBgLightPath ?? skin.BackgroundPath);
+            var resBgTex = loader.LoadTexture(resBgPath, TextureWrapMode.Clamp, false) ?? bgTex;
+            if (_resultBgImage != null && resBgTex != null)
+            {
+                _resultBgImage.texture = resBgTex;
+                _resultBgImage.color = _resultIsDarkTheme ? new Color(0.88f, 0.86f, 0.96f, 1f) : Color.white;
+                if (_resultBgFitter != null && resBgTex.height > 0)
+                    _resultBgFitter.aspectRatio = (float)resBgTex.width / resBgTex.height;
+            }
+            if (_resultScoreCardImage != null)
+                _resultScoreCardImage.sprite = HexagonUiFactory.GetResultScoreCardSprite(_resultIsDarkTheme);
+            if (_resultTopBarImage != null)
+                _resultTopBarImage.color = _resultIsDarkTheme
+                    ? new Color(0.11f, 0.09f, 0.19f, 0.86f)
+                    : new Color(0.96f, 0.96f, 0.99f, 0.86f);
+            if (_resultTopBarLabel != null)
+                _resultTopBarLabel.color = _resultIsDarkTheme
+                    ? new Color(0.92f, 0.90f, 0.98f, 0.95f)
+                    : new Color(0.24f, 0.20f, 0.34f, 0.95f);
+            if (_resultMaxRecallLabel != null)
+                _resultMaxRecallLabel.color = _resultIsDarkTheme
+                    ? new Color(0.76f, 0.74f, 0.88f, 0.92f)
+                    : new Color(0.36f, 0.32f, 0.46f, 0.92f);
+            if (_resultMaxRecallText != null)
+                _resultMaxRecallText.color = _resultIsDarkTheme
+                    ? Color.white
+                    : new Color(0.18f, 0.15f, 0.28f, 1f);
+            ApplyResultDifficultyBadge(difficultyRatingClass, difficultyLabel);
 
             // Jacket
             var jacketTex = loader.LoadTexture(jacketPath, TextureWrapMode.Clamp, false) ?? loader.WhiteFallback;
@@ -361,10 +424,16 @@ namespace ArcPractice.UI
             var jShadowTex = loader.LoadTexture(skin.JacketShadowPath, TextureWrapMode.Clamp, false);
             _shutterJacketShadowImage.texture = jShadowTex;
             _shutterJacketShadowImage.gameObject.SetActive(jShadowTex != null);
+            if (_resultJacketShadowImage != null)
+            {
+                _resultJacketShadowImage.texture = jShadowTex;
+                _resultJacketShadowImage.gameObject.SetActive(jShadowTex != null);
+            }
 
-            var diamondBack = loader.LoadTexture(skin.GradeDiamondBackPath, TextureWrapMode.Clamp, false);
-            _resultGradeDiamondBg.texture = diamondBack;
-            _resultGradeDiamondBg.gameObject.SetActive(diamondBack != null);
+            var gradeBackTex = loader.LoadTexture(skin.ResultGradeBackPath, TextureWrapMode.Clamp, false)
+                ?? loader.LoadTexture(skin.GradeDiamondBackPath, TextureWrapMode.Clamp, false);
+            _resultGradeDiamondBg.texture = gradeBackTex;
+            _resultGradeDiamondBg.gameObject.SetActive(gradeBackTex != null);
         }
 
         public void ResetScoreRoll(double value = 0.0)
@@ -703,18 +772,102 @@ namespace ArcPractice.UI
 
             SetPracticeControlsVisible(false);
 
-            _resultClearTitleText.text = stats.IsPureMemory ? "PURE MEMORY"
-                : (stats.IsFullRecall ? "FULL RECALL" : "TRACK COMPLETE");
+            // Clear status art banner (authentic clear_pure / clear_full / clear_normal / clear_fail.png)
+            Texture2D clearArt = stats.IsPureMemory ? _clearPureTex
+                : (stats.IsFullRecall ? _clearFullTex
+                : (stats.Score >= 8_600_000 ? _clearNormalTex : _clearFailTex));
+            if (_resultClearBannerImage != null && clearArt != null)
+            {
+                _resultClearBannerImage.texture = clearArt;
+                _resultClearBannerImage.gameObject.SetActive(true);
+                _resultClearTitleText.gameObject.SetActive(false);
+            }
+            else
+            {
+                if (_resultClearBannerImage != null) _resultClearBannerImage.gameObject.SetActive(false);
+                _resultClearTitleText.gameObject.SetActive(true);
+                _resultClearTitleText.text = stats.IsPureMemory ? "PURE MEMORY"
+                    : (stats.IsFullRecall ? "FULL RECALL" : "TRACK COMPLETE");
+            }
+
             _resultScoreText.text = FormatScoreWithApostrophes(stats.Score);
-            _resultPureText.text = $"PURE    {stats.PureCount}  (+{stats.ShinyPureCount})";
-            _resultFarText.text = $"FAR     {stats.FarCount}";
-            _resultLostText.text = $"LOST    {stats.LostCount}";
-            _resultMaxRecallText.text = $"MAX RECALL  {stats.MaxCombo}";
+            if (_resultSubBarLeftText != null)
+                _resultSubBarLeftText.text = "HIGH SCORE";
+            if (_resultSubBarRightText != null)
+            {
+                int totalJudged = Math.Max(1, stats.TotalObjects);
+                double acc = 100.0 * (stats.PureCount + stats.FarCount * 0.5) / totalJudged;
+                _resultSubBarRightText.text = $"+{FormatScoreWithApostrophes(stats.Score)}   ·   {acc:F2}%";
+            }
+
+            // Recollection gauge beside jacket
+            float recallPct = stats.TotalObjects > 0
+                ? Mathf.Clamp01((float)(stats.PureCount + stats.FarCount * 0.5) / stats.TotalObjects)
+                : 1f;
+            if (_resultHpFillImage != null)
+            {
+                var rt = _resultHpFillImage.rectTransform;
+                rt.anchorMax = new Vector2(1f, Mathf.Clamp(recallPct, 0.04f, 1f));
+                rt.offsetMin = Vector2.zero;
+                rt.offsetMax = Vector2.zero;
+            }
+            if (_resultHpValueText != null)
+                _resultHpValueText.text = Mathf.RoundToInt(recallPct * 100f).ToString();
+
+            _resultMaxRecallText.text = stats.MaxCombo.ToString();
+            _resultPureCountText.text = stats.PureCount.ToString();
+            _resultPureSubText.text = $"(+{stats.ShinyPureCount})";
+            _resultFarCountText.text = stats.FarCount.ToString();
+            _resultFarSubText.text = stats.FarCount > 0 ? $"E {stats.FarEarlyCount} / L {stats.FarLateCount}" : "";
+            _resultLostCountText.text = stats.LostCount.ToString();
 
             string gradePath = skinManager?.ResolveGradeImagePath(stats.Score);
             var gradeTex = !string.IsNullOrEmpty(gradePath) ? loader.LoadTexture(gradePath, TextureWrapMode.Clamp, false) : null;
             _resultGradeImage.texture = gradeTex;
             _resultGradeImage.gameObject.SetActive(gradeTex != null);
+        }
+
+        private void ApplyResultDifficultyBadge(int ratingClass, string difficultyLabel)
+        {
+            if (_resultDiffDiamondImage == null) return;
+
+            Color diffColor;
+            string defaultClass;
+            switch (ratingClass)
+            {
+                case 0: diffColor = new Color(0.24f, 0.65f, 0.80f, 1f); defaultClass = "PAST"; break;
+                case 1: diffColor = new Color(0.29f, 0.64f, 0.42f, 1f); defaultClass = "PRESENT"; break;
+                case 3: diffColor = new Color(0.66f, 0.14f, 0.27f, 1f); defaultClass = "BEYOND"; break;
+                case 4: diffColor = new Color(0.38f, 0.34f, 0.56f, 1f); defaultClass = "ETERNAL"; break;
+                default: diffColor = new Color(0.55f, 0.25f, 0.62f, 1f); defaultClass = "FUTURE"; break;
+            }
+
+            _resultDiffDiamondImage.color = diffColor;
+
+            string ratingNum = "";
+            string clsName = defaultClass;
+            if (!string.IsNullOrWhiteSpace(difficultyLabel))
+            {
+                string[] parts = difficultyLabel.Trim().Split(' ');
+                if (parts.Length >= 2)
+                {
+                    clsName = parts[0].ToUpperInvariant();
+                    ratingNum = parts[1];
+                }
+                else
+                {
+                    ratingNum = difficultyLabel.Trim();
+                }
+            }
+
+            if (_resultDiffRatingText != null) _resultDiffRatingText.text = string.IsNullOrEmpty(ratingNum) ? "?" : ratingNum;
+            if (_resultDiffClassText != null)
+            {
+                _resultDiffClassText.text = clsName;
+                _resultDiffClassText.color = _resultIsDarkTheme
+                    ? Color.Lerp(diffColor, Color.white, 0.38f)
+                    : Color.Lerp(diffColor, new Color(0.18f, 0.14f, 0.26f, 1f), 0.15f);
+            }
         }
 
         public void SetPracticeControlsVisible(bool visible)
@@ -843,7 +996,7 @@ namespace ArcPractice.UI
             BuildCenterCombo(hudGroupRect);
             BuildClearBanner(go.transform);
             _pauseAndPractice = new GameplayPauseAndPracticeOverlay();
-            _pauseAndPractice.Initialize(go.transform, _geosansLightFont ?? _exoRegularFont, _cjkFallbackFont);
+            _pauseAndPractice.Initialize(go.transform, _geosansLightFont ?? _exoRegularFont, _cjkFallbackFont, _exoSemiBoldFont ?? _exoRegularFont);
             // ResultOverlay MUST sit underneath ShutterOverlay so closing shutters cover gameplay & open to reveal Result!
             BuildResultOverlay(go.transform);
             BuildInterlockingShutters(go.transform);
@@ -1163,77 +1316,301 @@ namespace ArcPractice.UI
         {
             var resRect = CreateRect(root, "ResultOverlay", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             _resultRoot = resRect.gameObject;
-            resRect.gameObject.AddComponent<Image>().color = new Color(0.93f, 0.93f, 0.97f, 0.92f);
 
-            var header = CreateRect(resRect, "ResultHeader", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 130f));
-            header.gameObject.AddComponent<Image>().color = new Color(0.14f, 0.13f, 0.22f, 0.92f);
+            // 1. Authentic Arcaea crystal background (bg_select_light / bg_select_dark with aspect-fill)
+            var bgHost = CreateRect(resRect, "ResultBgMask", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            bgHost.gameObject.AddComponent<RectMask2D>();
+            var bgRect = CreateRect(bgHost, "ResultBg", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            _resultBgImage = bgRect.gameObject.AddComponent<RawImage>();
+            _resultBgImage.color = new Color(0.93f, 0.92f, 0.97f, 1f);
+            _resultBgImage.raycastTarget = true;
+            _resultBgFitter = bgRect.gameObject.AddComponent<AspectRatioFitter>();
+            _resultBgFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            _resultBgFitter.aspectRatio = 16f / 9f;
 
-            _resultTitleText = CreateText(header, "Title", "Vulcānus", _exoRegularFont, 38, TextAnchor.MiddleCenter, Color.white);
-            _resultTitleText.rectTransform.anchoredPosition = new Vector2(0f, 14f);
-            _resultTitleText.rectTransform.sizeDelta = new Vector2(900f, 52f);
+            // 2. Top chrome bar ("Result" + subtle hairline border, matching vulcanus.mp4 03:03)
+            var topBar = CreateRect(resRect, "ResultTopBar",
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                Vector2.zero, new Vector2(0f, 48f));
+            _resultTopBarImage = topBar.gameObject.AddComponent<Image>();
+            _resultTopBarImage.color = new Color(0.96f, 0.96f, 0.99f, 0.86f);
+            var topLine = CreateRect(topBar, "BottomLine", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.5f));
+            topLine.gameObject.AddComponent<Image>().color = new Color(0.52f, 0.45f, 0.66f, 0.42f);
 
-            _resultArtistText = CreateText(header, "Artist", "Team Grimoire vs Aoi", _exoSemiBoldFont, 20, TextAnchor.MiddleCenter, new Color(0.82f, 0.85f, 0.95f, 0.92f));
-            _resultArtistText.rectTransform.anchoredPosition = new Vector2(0f, -26f);
-            _resultArtistText.rectTransform.sizeDelta = new Vector2(900f, 34f);
+            _resultTopBarLabel = CreateText(topBar, "ResultWord", "Result", _kazesawaRegularFont, 22, TextAnchor.MiddleLeft, new Color(0.24f, 0.20f, 0.34f, 0.95f));
+            _resultTopBarLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
+            _resultTopBarLabel.rectTransform.anchorMax = new Vector2(0.3f, 1f);
+            _resultTopBarLabel.rectTransform.offsetMin = new Vector2(26f, 0f);
+            _resultTopBarLabel.rectTransform.offsetMax = Vector2.zero;
 
-            var jRect = CreateRect(resRect, "ResultJacket", new Vector2(0.24f, 0.46f), new Vector2(0.24f, 0.46f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(280f, 280f));
+            // 3. Upper-Center Dark-Plum Title Banner (full-width translucent band with luminous hairlines)
+            var header = CreateRect(resRect, "ResultHeader",
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -66f), new Vector2(0f, 94f));
+            _resultHeaderBandImage = header.gameObject.AddComponent<Image>();
+            _resultHeaderBandImage.color = new Color(0.20f, 0.17f, 0.29f, 0.86f);
+            var hTopLine = CreateRect(header, "TopRule", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 1.5f));
+            hTopLine.gameObject.AddComponent<Image>().color = new Color(0.88f, 0.84f, 0.98f, 0.42f);
+            var hBotLine = CreateRect(header, "BotRule", new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 1.5f));
+            hBotLine.gameObject.AddComponent<Image>().color = new Color(0.88f, 0.84f, 0.98f, 0.42f);
+
+            _resultTitleText = CreateText(header, "Title", "Vulcānus", _kazesawaRegularFont, 40, TextAnchor.MiddleCenter, Color.white);
+            AddSoftShadow(_resultTitleText);
+            _resultTitleText.rectTransform.anchorMin = _resultTitleText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            _resultTitleText.rectTransform.anchoredPosition = new Vector2(0f, 15f);
+            _resultTitleText.rectTransform.sizeDelta = new Vector2(960f, 52f);
+
+            _resultArtistText = CreateText(header, "Artist", "Team Grimoire vs Aoi", _exoSemiBoldFont, 19, TextAnchor.MiddleCenter, new Color(0.86f, 0.88f, 0.96f, 0.94f));
+            AddSoftShadow(_resultArtistText);
+            _resultArtistText.rectTransform.anchorMin = _resultArtistText.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            _resultArtistText.rectTransform.anchoredPosition = new Vector2(0f, -24f);
+            _resultArtistText.rectTransform.sizeDelta = new Vector2(960f, 32f);
+
+            // 4. Centered Two-Column Result Body (responsive across 4:3 iPad and 16:9 / 19.5:9 displays)
+            var body = CreateRect(resRect, "ResultBody",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -26f), new Vector2(1060f, 470f));
+
+            // --- Left Column: Difficulty Diamond + MAX RECALL + Jacket + Vertical Recall Gauge ---
+            var leftCol = CreateRect(body, "LeftColumn",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(-296f, 0f), new Vector2(390f, 456f));
+
+            // Difficulty Diamond Badge (top-left of jacket column, matching vulcanus.mp4)
+            var diffDiaRect = CreateRect(leftCol, "DifficultyDiamond",
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(44f, -38f), new Vector2(74f, 74f));
+            _resultDiffDiamondImage = diffDiaRect.gameObject.AddComponent<Image>();
+            _resultDiffDiamondImage.sprite = HexagonUiFactory.GetDifficultyDiamondSprite();
+            _resultDiffDiamondImage.color = new Color(0.55f, 0.25f, 0.62f, 1f);
+            _resultDiffRatingText = CreateText(diffDiaRect, "Rating", "10+", _exoSemiBoldFont, 24, TextAnchor.MiddleCenter, Color.white);
+            AddSoftShadow(_resultDiffRatingText);
+            StretchFull(_resultDiffRatingText.rectTransform);
+
+            _resultDiffClassText = CreateText(leftCol, "DiffClass", "FUTURE", _exoSemiBoldFont, 16, TextAnchor.MiddleLeft, new Color(0.48f, 0.22f, 0.56f, 1f));
+            _resultDiffClassText.rectTransform.anchorMin = _resultDiffClassText.rectTransform.anchorMax = new Vector2(0f, 1f);
+            _resultDiffClassText.rectTransform.pivot = new Vector2(0f, 0.5f);
+            _resultDiffClassText.rectTransform.anchoredPosition = new Vector2(90f, -24f);
+            _resultDiffClassText.rectTransform.sizeDelta = new Vector2(200f, 24f);
+
+            _resultMaxRecallLabel = CreateText(leftCol, "MaxRecallLabel", "MAX RECALL", _exoSemiBoldFont, 15, TextAnchor.MiddleLeft, new Color(0.36f, 0.32f, 0.46f, 0.92f));
+            _resultMaxRecallLabel.rectTransform.anchorMin = _resultMaxRecallLabel.rectTransform.anchorMax = new Vector2(0f, 1f);
+            _resultMaxRecallLabel.rectTransform.pivot = new Vector2(0f, 0.5f);
+            _resultMaxRecallLabel.rectTransform.anchoredPosition = new Vector2(90f, -50f);
+            _resultMaxRecallLabel.rectTransform.sizeDelta = new Vector2(126f, 26f);
+
+            _resultMaxRecallText = CreateText(leftCol, "MaxRecallValue", "0", _exoSemiBoldFont, 22, TextAnchor.MiddleLeft, new Color(0.18f, 0.15f, 0.28f, 1f));
+            _resultMaxRecallText.rectTransform.anchorMin = _resultMaxRecallText.rectTransform.anchorMax = new Vector2(0f, 1f);
+            _resultMaxRecallText.rectTransform.pivot = new Vector2(0f, 0.5f);
+            _resultMaxRecallText.rectTransform.anchoredPosition = new Vector2(208f, -50f);
+            _resultMaxRecallText.rectTransform.sizeDelta = new Vector2(150f, 28f);
+
+            // Soft Jacket Shadow + 324x324 Jacket + Subtle Inner Border
+            var jShadow = CreateRect(leftCol, "ResultJacketShadow",
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(2f, 24f), new Vector2(360f, 360f));
+            _resultJacketShadowImage = jShadow.gameObject.AddComponent<RawImage>();
+            _resultJacketShadowImage.color = new Color(1f, 1f, 1f, 0.52f);
+
+            var jRect = CreateRect(leftCol, "ResultJacket",
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(18f, 40f), new Vector2(328f, 328f));
             _resultJacketImage = jRect.gameObject.AddComponent<RawImage>();
+            var jBorder = jRect.gameObject.AddComponent<Outline>();
+            jBorder.effectColor = new Color(1f, 1f, 1f, 0.55f);
+            jBorder.effectDistance = new Vector2(1.5f, -1.5f);
 
-            _resultMaxRecallText = CreateText(resRect, "MaxRecall", "MAX RECALL  0", _exoSemiBoldFont, 20, TextAnchor.MiddleCenter, new Color(0.22f, 0.20f, 0.34f, 1f));
-            _resultMaxRecallText.rectTransform.anchorMin = new Vector2(0.1f, 0.72f);
-            _resultMaxRecallText.rectTransform.anchorMax = new Vector2(0.38f, 0.78f);
-            _resultMaxRecallText.rectTransform.offsetMin = Vector2.zero;
-            _resultMaxRecallText.rectTransform.offsetMax = Vector2.zero;
+            // Vertical Recollection Gauge docked cleanly to the right edge of the jacket (matching vulcanus.mp4!)
+            var hpDock = CreateRect(leftCol, "ResultHpGauge",
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(348f, 40f), new Vector2(26f, 328f));
+            hpDock.gameObject.AddComponent<Image>().color = new Color(0.12f, 0.10f, 0.20f, 0.78f);
+            var hpFillRect = CreateRect(hpDock, "Fill", new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0.5f, 0f), Vector2.zero, Vector2.zero);
+            _resultHpFillImage = hpFillRect.gameObject.AddComponent<RawImage>();
+            var hpGridRect = CreateRect(hpDock, "Grid", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            _resultHpGridImage = hpGridRect.gameObject.AddComponent<RawImage>();
+            var hpGradeRect = CreateRect(hpDock, "GradeOverlay", Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            _resultHpGradeImage = hpGradeRect.gameObject.AddComponent<RawImage>();
 
-            _resultClearTitleText = CreateText(resRect, "ClearTitle", "PURE MEMORY", _geosansLightFont, 44, TextAnchor.MiddleCenter, new Color(0.20f, 0.55f, 0.72f, 1f));
-            _resultClearTitleText.rectTransform.anchorMin = new Vector2(0.42f, 0.68f);
-            _resultClearTitleText.rectTransform.anchorMax = new Vector2(0.92f, 0.78f);
-            _resultClearTitleText.rectTransform.offsetMin = Vector2.zero;
-            _resultClearTitleText.rectTransform.offsetMax = Vector2.zero;
+            var hpBadge = CreateRect(hpDock, "HpNumBadge", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0f), new Vector2(0f, 2f), new Vector2(34f, 20f));
+            hpBadge.gameObject.AddComponent<Image>().color = new Color(0.22f, 0.18f, 0.34f, 0.90f);
+            _resultHpValueText = CreateText(hpBadge, "Val", "100", _exoSemiBoldFont, 13, TextAnchor.MiddleCenter, Color.white);
+            StretchFull(_resultHpValueText.rectTransform);
 
-            var scoreBar = CreateRect(resRect, "ScoreBar", new Vector2(0.67f, 0.60f), new Vector2(0.67f, 0.60f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(420f, 68f));
-            scoreBar.gameObject.AddComponent<Image>().color = new Color(0.28f, 0.21f, 0.38f, 0.88f);
-            _resultScoreText = CreateText(scoreBar, "Score", "10'000'000", _exoRegularFont, 48, TextAnchor.MiddleCenter, Color.white);
-            StretchFull(_resultScoreText.rectTransform);
+            // --- Right Column: Clear Art + Pointed-Right Frosted Score Card + Stacked Judgment Ribbons ---
+            var rightCol = CreateRect(body, "RightColumn",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(204f, 0f), new Vector2(580f, 456f));
 
-            var diamondRect = CreateRect(resRect, "GradeDiamond", new Vector2(0.67f, 0.42f), new Vector2(0.67f, 0.42f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(140f, 140f));
+            // Clear status art banner (PURE MEMORY / FULL RECALL / TRACK COMPLETE)
+            var clearArtRect = CreateRect(rightCol, "ResultClearArt",
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(-24f, -4f), new Vector2(452f, 56f));
+            _resultClearBannerImage = clearArtRect.gameObject.AddComponent<RawImage>();
+            var clearArtFitter = clearArtRect.gameObject.AddComponent<AspectRatioFitter>();
+            clearArtFitter.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+            clearArtFitter.aspectRatio = 837f / 103f;
+
+            _resultClearTitleText = CreateText(rightCol, "ClearTitleFallback", "PURE MEMORY", _geosansLightFont, 44, TextAnchor.MiddleCenter, new Color(0.20f, 0.56f, 0.74f, 1f));
+            _resultClearTitleText.rectTransform.anchorMin = _resultClearTitleText.rectTransform.anchorMax = new Vector2(0.5f, 1f);
+            _resultClearTitleText.rectTransform.pivot = new Vector2(0.5f, 1f);
+            _resultClearTitleText.rectTransform.anchoredPosition = new Vector2(-24f, -4f);
+            _resultClearTitleText.rectTransform.sizeDelta = new Vector2(500f, 56f);
+
+            // Pointed-Right Frosted Glass Score Card (exact chevron geometry from vulcanus.mp4!)
+            var cardRect = CreateRect(rightCol, "ScoreChevronCard",
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -66f), new Vector2(548f, 248f));
+            _resultScoreCardImage = cardRect.gameObject.AddComponent<Image>();
+            _resultScoreCardImage.sprite = HexagonUiFactory.GetResultScoreCardSprite(false);
+            _resultScoreCardImage.type = Image.Type.Simple;
+
+            // Deep dark-plum score strip inside top of chevron card
+            var scoreBar = CreateRect(cardRect, "ScoreBar",
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(14f, -14f), new Vector2(468f, 62f));
+            var scoreBarImg = scoreBar.gameObject.AddComponent<Image>();
+            scoreBarImg.sprite = HexagonUiFactory.GetResultSubBarSprite();
+            scoreBarImg.color = new Color(0.20f, 0.17f, 0.30f, 0.94f);
+            _resultScoreText = CreateText(scoreBar, "Score", "10'000'000", _exoRegularFont, 46, TextAnchor.MiddleCenter, Color.white);
+            AddSoftShadow(_resultScoreText);
+            _resultScoreText.rectTransform.anchorMin = Vector2.zero;
+            _resultScoreText.rectTransform.anchorMax = Vector2.one;
+            _resultScoreText.rectTransform.offsetMin = new Vector2(0f, 0f);
+            _resultScoreText.rectTransform.offsetMax = new Vector2(-24f, 0f);
+
+            // Plum-magenta HIGH SCORE / accuracy sub-bar
+            var subBar = CreateRect(cardRect, "HighScoreSubBar",
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(14f, -82f), new Vector2(492f, 32f));
+            var subBarImg = subBar.gameObject.AddComponent<Image>();
+            subBarImg.sprite = HexagonUiFactory.GetResultSubBarSprite();
+            subBarImg.color = new Color(0.36f, 0.24f, 0.44f, 0.90f);
+
+            _resultSubBarLeftText = CreateText(subBar, "LeftLabel", "HIGH SCORE", _exoSemiBoldFont, 14, TextAnchor.MiddleLeft, new Color(0.95f, 0.92f, 1f, 0.95f));
+            _resultSubBarLeftText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            _resultSubBarLeftText.rectTransform.anchorMax = new Vector2(0.40f, 1f);
+            _resultSubBarLeftText.rectTransform.offsetMin = new Vector2(18f, 0f);
+            _resultSubBarLeftText.rectTransform.offsetMax = Vector2.zero;
+
+            _resultSubBarRightText = CreateText(subBar, "RightLabel", "+10'000'000   ·   100.00%", _exoSemiBoldFont, 15, TextAnchor.MiddleRight, Color.white);
+            _resultSubBarRightText.rectTransform.anchorMin = new Vector2(0.35f, 0f);
+            _resultSubBarRightText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            _resultSubBarRightText.rectTransform.offsetMin = Vector2.zero;
+            _resultSubBarRightText.rectTransform.offsetMax = new Vector2(-36f, 0f);
+
+            // Winged Grade Backing (img/grade/back.png) + Crisp Aspect-Locked Grade Graphic (EX+, EX, AA...)
+            var diamondRect = CreateRect(cardRect, "GradeDiamond",
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(-28f, 14f), new Vector2(236f, 118f));
             _resultGradeDiamondBg = diamondRect.gameObject.AddComponent<RawImage>();
-            var gradeRect = CreateRect(diamondRect, "GradeImg", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(114f, 76f));
+            var gradeRect = CreateRect(diamondRect, "GradeImg",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(182f, 88f));
             _resultGradeImage = gradeRect.gameObject.AddComponent<RawImage>();
+            var gradeFitter = gradeRect.gameObject.AddComponent<AspectRatioFitter>();
+            gradeFitter.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+            gradeFitter.aspectRatio = 229f / 111f;
 
-            _resultPureText = CreateText(resRect, "Pure", "PURE 0", _exoSemiBoldFont, 22, TextAnchor.MiddleCenter, new Color(0.55f, 0.25f, 0.68f, 1f));
-            _resultPureText.rectTransform.anchorMin = new Vector2(0.46f, 0.25f);
-            _resultPureText.rectTransform.anchorMax = new Vector2(0.88f, 0.31f);
-            _resultPureText.rectTransform.offsetMin = Vector2.zero;
-            _resultPureText.rectTransform.offsetMax = Vector2.zero;
+            // Stacked Chamfered Judgment Ribbons (PURE / FAR / LOST — exact vulcanus.mp4 palette & layout)
+            CreateResultJudgmentRibbon(rightCol, "PureRibbon", new Vector2(-26f, -326f),
+                new Color(0.59f, 0.44f, 0.74f, 0.90f), new Color(0.84f, 0.68f, 1f, 1f),
+                "PURE", out _resultPureCountText, out _resultPureSubText);
 
-            _resultFarText = CreateText(resRect, "Far", "FAR 0", _exoSemiBoldFont, 20, TextAnchor.MiddleCenter, new Color(0.76f, 0.48f, 0.14f, 1f));
-            _resultFarText.rectTransform.anchorMin = new Vector2(0.46f, 0.19f);
-            _resultFarText.rectTransform.anchorMax = new Vector2(0.88f, 0.25f);
-            _resultFarText.rectTransform.offsetMin = Vector2.zero;
-            _resultFarText.rectTransform.offsetMax = Vector2.zero;
+            CreateResultJudgmentRibbon(rightCol, "FarRibbon", new Vector2(-26f, -364f),
+                new Color(0.82f, 0.60f, 0.42f, 0.88f), new Color(1f, 0.86f, 0.64f, 1f),
+                "FAR", out _resultFarCountText, out _resultFarSubText);
 
-            _resultLostText = CreateText(resRect, "Lost", "LOST 0", _exoSemiBoldFont, 20, TextAnchor.MiddleCenter, new Color(0.75f, 0.20f, 0.28f, 1f));
-            _resultLostText.rectTransform.anchorMin = new Vector2(0.46f, 0.13f);
-            _resultLostText.rectTransform.anchorMax = new Vector2(0.88f, 0.19f);
-            _resultLostText.rectTransform.offsetMin = Vector2.zero;
-            _resultLostText.rectTransform.offsetMax = Vector2.zero;
+            CreateResultJudgmentRibbon(rightCol, "LostRibbon", new Vector2(-26f, -402f),
+                new Color(0.76f, 0.45f, 0.53f, 0.88f), new Color(1f, 0.74f, 0.80f, 1f),
+                "LOST", out _resultLostCountText, out _);
 
-            var backRect = CreateRect(resRect, "BackToLibraryBtn", new Vector2(0.14f, 0.08f), new Vector2(0.14f, 0.08f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(170f, 52f));
-            backRect.gameObject.AddComponent<Image>().color = new Color(0.24f, 0.20f, 0.36f, 0.94f);
+            // 5. Bottom Action Bar — Authentic Arcaea Chamfered Hexagonal Glass Buttons
+            var bottomRule = CreateRect(resRect, "ResultBottomRule",
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 52f), new Vector2(0f, 1.5f));
+            bottomRule.gameObject.AddComponent<Image>().color = new Color(0.55f, 0.48f, 0.70f, 0.34f);
+
+            var backRect = CreateRect(resRect, "BackToLibraryBtn",
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(32f, 22f), new Vector2(228f, 54f));
+            var backImg = backRect.gameObject.AddComponent<Image>();
+            backImg.sprite = HexagonUiFactory.GetSecondaryHexSprite();
+            backImg.type = Image.Type.Simple;
             var backBtn = backRect.gameObject.AddComponent<Button>();
             backBtn.onClick.AddListener(() => ExitToLibraryRequested?.Invoke());
             var backTxt = CreateText(backRect, "Label", "返回选曲", _cjkFallbackFont, 20, TextAnchor.MiddleCenter, Color.white);
+            AddSoftShadow(backTxt);
             StretchFull(backTxt.rectTransform);
 
-            var retryRect = CreateRect(resRect, "RetryBtn", new Vector2(0.86f, 0.08f), new Vector2(0.86f, 0.08f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(170f, 52f));
-            retryRect.gameObject.AddComponent<Image>().color = new Color(0.24f, 0.20f, 0.36f, 0.94f);
+            var retryRect = CreateRect(resRect, "RetryBtn",
+                new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f),
+                new Vector2(-32f, 22f), new Vector2(228f, 54f));
+            var retryImg = retryRect.gameObject.AddComponent<Image>();
+            retryImg.sprite = HexagonUiFactory.GetPrimaryHexSprite();
+            retryImg.type = Image.Type.Simple;
             var retryBtn = retryRect.gameObject.AddComponent<Button>();
             retryBtn.onClick.AddListener(() => ReplayRequested?.Invoke());
             var retryTxt = CreateText(retryRect, "Label", "重试", _cjkFallbackFont, 20, TextAnchor.MiddleCenter, Color.white);
+            AddSoftShadow(retryTxt);
             StretchFull(retryTxt.rectTransform);
 
             _resultRoot.SetActive(false);
+        }
+
+        private void CreateResultJudgmentRibbon(
+            Transform parent,
+            string name,
+            Vector2 anchoredTopCenterPos,
+            Color ribbonTint,
+            Color pipColor,
+            string label,
+            out Text countText,
+            out Text subText)
+        {
+            var rect = CreateRect(parent, name,
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                anchoredTopCenterPos, new Vector2(390f, 32f));
+            var img = rect.gameObject.AddComponent<Image>();
+            img.sprite = HexagonUiFactory.GetResultRibbonSprite();
+            img.color = ribbonTint;
+
+            // Left diamond pip (matches PURE ♦ 1542 accent in vulcanus.mp4!)
+            var pip = CreateRect(rect, "Pip",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(36f, 0f), new Vector2(11f, 11f));
+            var pipImg = pip.gameObject.AddComponent<Image>();
+            pipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            pipImg.color = pipColor;
+
+            var lbl = CreateText(rect, "Label", label, _exoSemiBoldFont, 16, TextAnchor.MiddleLeft, Color.white);
+            AddSoftShadow(lbl);
+            lbl.rectTransform.anchorMin = new Vector2(0f, 0f);
+            lbl.rectTransform.anchorMax = new Vector2(0.38f, 1f);
+            lbl.rectTransform.offsetMin = new Vector2(52f, 0f);
+            lbl.rectTransform.offsetMax = Vector2.zero;
+
+            // Center-left separator pip
+            var midPip = CreateRect(rect, "MidPip",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(138f, 0f), new Vector2(7f, 7f));
+            var midPipImg = midPip.gameObject.AddComponent<Image>();
+            midPipImg.sprite = HexagonUiFactory.GetDiamondPipSprite();
+            midPipImg.color = new Color(1f, 1f, 1f, 0.72f);
+
+            countText = CreateText(rect, "Count", "0", _exoSemiBoldFont, 19, TextAnchor.MiddleLeft, Color.white);
+            AddSoftShadow(countText);
+            countText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            countText.rectTransform.anchorMax = new Vector2(0.66f, 1f);
+            countText.rectTransform.offsetMin = new Vector2(156f, 0f);
+            countText.rectTransform.offsetMax = Vector2.zero;
+
+            subText = CreateText(rect, "Sub", "", _exoRegularFont, 14, TextAnchor.MiddleRight, new Color(0.96f, 0.94f, 1f, 0.92f));
+            AddSoftShadow(subText);
+            subText.rectTransform.anchorMin = new Vector2(0.55f, 0f);
+            subText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            subText.rectTransform.offsetMin = Vector2.zero;
+            subText.rectTransform.offsetMax = new Vector2(-34f, 0f);
         }
 
         private static void AddSoftShadow(Text text)

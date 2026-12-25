@@ -107,6 +107,10 @@ namespace ArcPractice.Library
         public string ClearEndStripeTopPath;
         public string ClearEndStripeBottomPath;
         public string GradeDiamondBackPath;
+        public string ResultBgLightPath;
+        public string ResultBgDarkPath;
+        public string ResultGradeBackPath;
+        public string DialogHeaderPath;
         public string ShutterLeftPath;
         public string ShutterRightPath;
         public string SongLoadShadowPath;
@@ -326,6 +330,10 @@ namespace ArcPractice.Library
                 GradeDiamondBackPath = side.IsDarkTrackStyle()
                     ? (AssetPath("img/grade_diamond_back.png") ?? AssetPath("img/grade_diamond_back_light.png"))
                     : (AssetPath("img/grade_diamond_back_light.png") ?? AssetPath("img/grade_diamond_back.png")),
+                ResultBgLightPath = AssetPath("img/1080/bg_select_light.jpg") ?? AssetPath("img/bg_select_light.jpg"),
+                ResultBgDarkPath = AssetPath("img/1080/bg_select_dark.jpg") ?? AssetPath("img/bg_select_dark.jpg"),
+                ResultGradeBackPath = AssetPath("img/grade/back.png"),
+                DialogHeaderPath = AssetPath("img/dialog_v2/top.png"),
                 ShutterLeftPath = AssetPath("img/shutter_l.png"),
                 ShutterRightPath = AssetPath("img/shutter_r.png"),
                 SongLoadShadowPath = AssetPath("img/songload_shadow.png"),

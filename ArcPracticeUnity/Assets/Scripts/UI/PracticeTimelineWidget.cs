@@ -8,19 +8,20 @@ using UnityEngine.UI;
 namespace ArcPractice.UI
 {
     /// <summary>
-    /// Interactive 1,536-bucket waveform + note-density/6K A-B timeline widget matching Arcaea-practice-main
-    /// PracticeTimeline.java:
-    /// - Top 28% drag band grabs golden A handle or magenta-pink B handle (min span 1,000ms).
-    /// - Lower 72% band drags the white preview scrubber across the entire chart.
-    /// - Renders live into an efficient procedural Texture2D with zero per-frame allocations when static.
+    /// High-precision 1,536-bucket interactive waveform + note-density/6K A-B timeline widget
+    /// styled in Arcaea's crystal-violet visual language:
+    /// - True 1536x152 resolution (1:1 horizontal fidelity for all 1,536 waveform buckets)
+    /// - Top 28% drag band grabs chamfered golden A or magenta-pink B handles (min span 1,000ms)
+    /// - Lower 72% band scrubs the luminous white diamond playhead deterministically
+    /// - Zero per-frame allocations when static
     /// </summary>
     public sealed class PracticeTimelineWidget : MonoBehaviour, IPointerDownHandler, IDragHandler, IPointerUpHandler
     {
-        private const int TexWidth = 1024;
-        private const int TexHeight = 112;
-        private const int PadX = 16;
-        private const int TopBandY = 26;   // top 28% from top edge (in texture y-up: TexHeight - 26 .. TexHeight)
-        private const int BottomBarY = 18; // bottom strip for note density & 6K markers
+        private const int TexWidth = 1536;
+        private const int TexHeight = 152;
+        private const int PadX = 22;
+        private const int TopBandY = 36;   // top ~24% A/B handle rail
+        private const int BottomBarY = 24; // bottom strip for note density & 6K markers
 
         private RawImage _image;
         private Texture2D _texture;
@@ -87,7 +88,7 @@ namespace ArcPractice.UI
 
             float ax = (float)(_startMs / _durationMs);
             float bx = (float)(_endMs / _durationMs);
-            float hitRadius = 0.045f; // generous touch hit zone for A/B handles
+            float hitRadius = 0.045f;
 
             if (normYFromTop <= 0.32f)
             {
@@ -168,16 +169,28 @@ namespace ArcPractice.UI
             if (!_dirty || _texture == null || _pixels == null) return;
             _dirty = false;
 
-            Color32 bg = new Color32(21, 16, 33, 215);
-            Color32 topBandBg = new Color32(32, 24, 48, 225);
-            Color32 abFill = new Color32(42, 134, 164, 90);
-            Color32 wavePlayed = new Color32(115, 213, 236, 255);
-            Color32 waveFuture = new Color32(138, 124, 162, 220);
-            Color32 sixKeyTint = new Color32(198, 92, 196, 150);
-            Color32 goldA = new Color32(246, 211, 124, 255);
-            Color32 pinkB = new Color32(218, 141, 250, 255);
+            Color32 bgDark = new Color32(15, 12, 27, 232);
+            Color32 bgMid = new Color32(23, 18, 39, 232);
+            Color32 topBandBot = new Color32(28, 22, 46, 238);
+            Color32 topBandTop = new Color32(39, 30, 62, 238);
+            Color32 bottomBg = new Color32(12, 10, 22, 238);
+            Color32 abFill = new Color32(58, 152, 198, 72);
+            Color32 abEdgeGlow = new Color32(126, 212, 245, 165);
+            Color32 gridLine = new Color32(140, 128, 182, 34);
+            Color32 centerAxis = new Color32(165, 152, 208, 60);
+            Color32 wavePlayedAura = new Color32(78, 192, 232, 195);
+            Color32 wavePlayedCore = new Color32(156, 238, 255, 255);
+            Color32 waveFutureAura = new Color32(122, 110, 154, 185);
+            Color32 waveFutureCore = new Color32(166, 154, 200, 235);
+            Color32 sixKeyTint = new Color32(214, 102, 216, 175);
+            Color32 goldA = new Color32(248, 214, 122, 255);
+            Color32 goldADark = new Color32(180, 140, 52, 255);
+            Color32 pinkB = new Color32(226, 142, 252, 255);
+            Color32 pinkBDark = new Color32(154, 76, 194, 255);
             Color32 white = new Color32(255, 255, 255, 255);
-            Color32 border = new Color32(175, 160, 210, 120);
+            Color32 whiteGlow = new Color32(180, 232, 255, 95);
+            Color32 outerBorder = new Color32(198, 184, 236, 155);
+            Color32 railRule = new Color32(180, 166, 220, 75);
 
             int usableW = TexWidth - PadX * 2;
             int ax = PadX + Mathf.Clamp(Mathf.RoundToInt((float)(_startMs / _durationMs) * usableW), 0, usableW);
@@ -188,26 +201,59 @@ namespace ArcPractice.UI
             int waveBottomY = BottomBarY;
             int waveTopY = topDividerY - 4;
             int waveMidY = (waveBottomY + waveTopY) / 2;
-            int waveHalfH = Mathf.Max(8, (waveTopY - waveBottomY) / 2 - 2);
+            int waveHalfH = Mathf.Max(12, (waveTopY - waveBottomY) / 2 - 4);
 
-            // 1. Background + top A/B handle lane + A-B translucent cyan band
+            // 1. Background gradient + top A/B rail + bottom density strip + A-B translucent glass band
             for (int y = 0; y < TexHeight; y++)
             {
                 bool inTopBand = y >= topDividerY;
+                bool inBottomBar = y < waveBottomY;
                 bool inAbY = y >= waveBottomY && y < topDividerY;
+
+                Color32 baseRow;
+                if (inTopBand)
+                {
+                    float t = (float)(y - topDividerY) / Mathf.Max(1, TopBandY - 1);
+                    baseRow = LerpColor32(topBandBot, topBandTop, t);
+                }
+                else if (inBottomBar)
+                {
+                    baseRow = bottomBg;
+                }
+                else
+                {
+                    float distMid = Mathf.Abs(y - waveMidY) / Mathf.Max(1f, (float)waveHalfH);
+                    baseRow = LerpColor32(bgMid, bgDark, Mathf.Clamp01(distMid));
+                }
+
                 int row = y * TexWidth;
                 for (int x = 0; x < TexWidth; x++)
                 {
-                    Color32 col = inTopBand ? topBandBg : bg;
+                    Color32 col = baseRow;
                     if (inAbY && x >= ax && x <= bx)
+                    {
                         col = AlphaBlend(col, abFill);
-                    if (y == 0 || y == TexHeight - 1 || x == 0 || x == TexWidth - 1)
-                        col = border;
+                        if (y == topDividerY - 1 || y == waveBottomY)
+                            col = AlphaBlend(col, abEdgeGlow);
+                    }
+                    if (y == topDividerY || y == waveBottomY - 1)
+                        col = AlphaBlend(col, railRule);
+                    if (y == 0 || y == 1 || y == TexHeight - 1 || y == TexHeight - 2 || x == 0 || x == 1 || x == TexWidth - 1 || x == TexWidth - 2)
+                        col = outerBorder;
                     _pixels[row + x] = col;
                 }
             }
 
-            // 2. 6K intervals & note density strip along bottom bar
+            // 2. Subtle time gridlines every 15s (or 30s for charts > 3m) + horizontal center axis
+            double gridStepMs = _durationMs > 180000.0 ? 30000.0 : 15000.0;
+            for (double tMs = gridStepMs; tMs < _durationMs - 2000.0; tMs += gridStepMs)
+            {
+                int gx = PadX + Mathf.RoundToInt((float)(tMs / _durationMs) * usableW);
+                BlendRect(gx, waveBottomY + 1, gx, topDividerY - 2, gridLine);
+            }
+            BlendRect(PadX, waveMidY, PadX + usableW, waveMidY, centerAxis);
+
+            // 3. 6K intervals & smooth note-density heatmap strip along bottom bar
             if (_chartTimeline != null)
             {
                 if (_chartTimeline.SixKeyIntervals != null)
@@ -230,19 +276,19 @@ namespace ArcPractice.UI
                         float t = (float)(x - PadX) / Mathf.Max(1, usableW);
                         int bi = Mathf.Clamp(Mathf.FloorToInt(t * nb), 0, nb - 1);
                         float d = Mathf.Clamp01(_chartTimeline.Buckets[bi].TotalWeight * invMax);
-                        int h = Mathf.RoundToInt(d * (BottomBarY - 6));
+                        int h = Mathf.RoundToInt(d * (BottomBarY - 8));
                         if (h > 0)
                         {
-                            byte r = (byte)Mathf.Lerp(95f, 238f, d);
-                            byte g = (byte)Mathf.Lerp(170f, 118f, d);
-                            byte b = (byte)Mathf.Lerp(235f, 185f, d);
-                            FillRect(x, 6, x, 6 + h, new Color32(r, g, b, 210));
+                            byte r = (byte)Mathf.Lerp(96f, 242f, d);
+                            byte g = (byte)Mathf.Lerp(178f, 126f, d);
+                            byte b = (byte)Mathf.Lerp(242f, 204f, d);
+                            FillRect(x, 7, x, 7 + h, new Color32(r, g, b, 220));
                         }
                     }
                 }
             }
 
-            // 3. 1,536-bucket real peak waveform (downsampled cleanly to usableW columns by max peak)
+            // 4. Dual-layer 1,536-bucket waveform (outer aura + luminous inner core)
             if (_waveformPeaks != null && _waveformPeaks.Length > 0)
             {
                 int peaksLen = _waveformPeaks.Length;
@@ -255,37 +301,60 @@ namespace ArcPractice.UI
                         if (_waveformPeaks[b] > peak) peak = _waveformPeaks[b];
 
                     int amp = Mathf.Max(1, Mathf.RoundToInt(peak * waveHalfH));
+                    int coreAmp = Mathf.Max(1, Mathf.RoundToInt(amp * 0.56f));
                     int x = PadX + px;
-                    Color32 col = x <= cx ? wavePlayed : waveFuture;
-                    FillRect(x, waveMidY - amp, x, waveMidY + amp, col);
+                    bool played = x <= cx;
+                    FillRect(x, waveMidY - amp, x, waveMidY + amp, played ? wavePlayedAura : waveFutureAura);
+                    FillRect(x, waveMidY - coreAmp, x, waveMidY + coreAmp, played ? wavePlayedCore : waveFutureCore);
                 }
             }
-            else
+
+            // 5. Golden chamfered A handle + vertical guide
+            FillRect(ax - 1, BottomBarY, ax + 1, TexHeight - 3, goldA);
+            DrawChamferedTag(ax, topDividerY + 3, 14, TopBandY - 7, goldA, goldADark);
+            DrawMiniLetterA(ax - 4, topDividerY + 10, new Color32(22, 16, 36, 255));
+
+            // 6. Magenta-violet chamfered B handle + vertical guide
+            FillRect(bx - 1, BottomBarY, bx + 1, TexHeight - 3, pinkB);
+            DrawChamferedTag(bx, topDividerY + 3, 14, TopBandY - 7, pinkB, pinkBDark);
+            DrawMiniLetterB(bx - 4, topDividerY + 10, new Color32(22, 16, 36, 255));
+
+            // 7. Luminous white diamond playhead + vertical aura
+            BlendRect(cx - 4, 3, cx + 4, TexHeight - 4, whiteGlow);
+            FillRect(cx - 1, 3, cx + 1, TexHeight - 4, white);
+            for (int dy = -9; dy <= 9; dy++)
             {
-                // Subtle center baseline while waveform is loading
-                FillRect(PadX, waveMidY, PadX + usableW, waveMidY, waveFuture);
-            }
-
-            // 4. Golden A handle & vertical guide
-            FillRect(ax - 1, BottomBarY, ax + 1, TexHeight - 2, goldA);
-            FillRect(ax - 9, topDividerY + 3, ax + 9, TexHeight - 3, goldA);
-            DrawMiniLetterA(ax - 3, topDividerY + 7, new Color32(24, 18, 36, 255));
-
-            // 5. Magenta-pink B handle & vertical guide
-            FillRect(bx - 1, BottomBarY, bx + 1, TexHeight - 2, pinkB);
-            FillRect(bx - 9, topDividerY + 3, bx + 9, TexHeight - 3, pinkB);
-            DrawMiniLetterB(bx - 3, topDividerY + 7, new Color32(24, 18, 36, 255));
-
-            // 6. White scrubber cursor + center diamond
-            FillRect(cx - 1, 2, cx + 1, TexHeight - 2, white);
-            for (int dy = -6; dy <= 6; dy++)
-            {
-                int hw = 6 - Mathf.Abs(dy);
+                int hw = 9 - Mathf.Abs(dy);
                 FillRect(cx - hw, waveMidY + dy, cx + hw, waveMidY + dy, white);
+            }
+            for (int dy = -4; dy <= 4; dy++)
+            {
+                int hw = 4 - Mathf.Abs(dy);
+                FillRect(cx - hw, waveMidY + dy, cx + hw, waveMidY + dy, wavePlayedCore);
             }
 
             _texture.SetPixels32(_pixels);
             _texture.Apply(false, false);
+        }
+
+        private void DrawChamferedTag(int cx, int y0, int halfW, int height, Color32 fill, Color32 border)
+        {
+            int y1 = y0 + height;
+            int bevel = 5;
+            for (int y = y0; y <= y1; y++)
+            {
+                if (y < 0 || y >= TexHeight) continue;
+                int distEdge = Mathf.Min(y - y0, y1 - y);
+                int shrink = distEdge < bevel ? (bevel - distEdge) : 0;
+                int x0 = cx - (halfW - shrink);
+                int x1 = cx + (halfW - shrink);
+                for (int x = x0; x <= x1; x++)
+                {
+                    if (x < 0 || x >= TexWidth) continue;
+                    bool isBorder = y == y0 || y == y1 || x == x0 || x == x1;
+                    _pixels[y * TexWidth + x] = isBorder ? border : fill;
+                }
+            }
         }
 
         private void FillRect(int x0, int y0, int x1, int y1, Color32 col)
@@ -302,20 +371,35 @@ namespace ArcPractice.UI
             }
         }
 
+        private void BlendRect(int x0, int y0, int x1, int y1, Color32 col)
+        {
+            int cx0 = Mathf.Clamp(x0, 0, TexWidth - 1);
+            int cx1 = Mathf.Clamp(x1, 0, TexWidth - 1);
+            int cy0 = Mathf.Clamp(y0, 0, TexHeight - 1);
+            int cy1 = Mathf.Clamp(y1, 0, TexHeight - 1);
+            for (int y = cy0; y <= cy1; y++)
+            {
+                int row = y * TexWidth;
+                for (int x = cx0; x <= cx1; x++)
+                    _pixels[row + x] = AlphaBlend(_pixels[row + x], col);
+            }
+        }
+
         private void DrawMiniLetterA(int ox, int oy, Color32 col)
         {
-            // 7x11 crisp pixel glyph 'A' (y-up)
             string[] rows =
             {
-                "0011100",
-                "0110110",
-                "1100011",
-                "1100011",
-                "1111111",
-                "1100011",
-                "1100011",
-                "1100011",
-                "1100011"
+                "00011000",
+                "00111100",
+                "01100110",
+                "11000011",
+                "11000011",
+                "11111111",
+                "11111111",
+                "11000011",
+                "11000011",
+                "11000011",
+                "11000011"
             };
             DrawGlyph(ox, oy, rows, col);
         }
@@ -324,15 +408,17 @@ namespace ArcPractice.UI
         {
             string[] rows =
             {
-                "1111100",
-                "1100110",
-                "1100011",
-                "1111110",
-                "1111110",
-                "1100011",
-                "1100011",
-                "1100110",
-                "1111100"
+                "11111100",
+                "11111110",
+                "11000011",
+                "11000011",
+                "11111110",
+                "11111110",
+                "11000011",
+                "11000011",
+                "11000011",
+                "11111110",
+                "11111100"
             };
             DrawGlyph(ox, oy, rows, col);
         }
@@ -352,6 +438,15 @@ namespace ArcPractice.UI
                     if (x >= 0 && x < TexWidth) _pixels[y * TexWidth + x] = col;
                 }
             }
+        }
+
+        private static Color32 LerpColor32(Color32 a, Color32 b, float t)
+        {
+            return new Color32(
+                (byte)Mathf.Lerp(a.r, b.r, t),
+                (byte)Mathf.Lerp(a.g, b.g, t),
+                (byte)Mathf.Lerp(a.b, b.b, t),
+                (byte)Mathf.Lerp(a.a, b.a, t));
         }
 
         private static Color32 AlphaBlend(Color32 dst, Color32 src)
