@@ -249,7 +249,7 @@ public final class JudgmentEngine {
                 for (subIdx, at) in a.arcTaps.enumerated() {
                     let pos = a.position(at: Double(at.timeMs))
                     let wx = (pos.x - 0.5) * 2.0
-                    let wy = 0.45 + pos.y * 2.15
+                    let wy = 0.36 + pos.y * 1.48
                     let key = (Int64(arcIdx) << 20) | Int64(subIdx)
                     builtArcTaps.append(IndexedArcTap(key: key, timeMs: at.timeMs, worldX: wx, worldY: wy, customHitSound: customFx))
                     totalObjects += 1
@@ -421,7 +421,7 @@ public final class JudgmentEngine {
                 let tickT = Double(a.ticksMs[idx])
                 let pos = a.note.position(at: tickT)
                 let wx = (pos.x - 0.5) * 2.0
-                let wy = 0.45 + pos.y * 2.15
+                let wy = 0.36 + pos.y * 1.48
                 recordHit(grade: .shinyPure, realOffsetMs: 0.0, isTap: false)
                 sounds.append(.arcTick)
                 spawnEffect(grade: .shinyPure, bias: .exact, wx: wx, wy: wy, chartMs: chartTimeMs, realSec: hostRealSec, isSky: true)
@@ -596,7 +596,7 @@ public final class JudgmentEngine {
             let a = arcs[arrIdx]
             let pos = a.note.position(at: calibratedChartMs)
             let wx = (pos.x - 0.5) * 2.0
-            let wy = 0.45 + pos.y * 2.15
+            let wy = 0.36 + pos.y * 1.48
 
             var matchingTouches: [TouchContactSample] = []
             for touch in touches {

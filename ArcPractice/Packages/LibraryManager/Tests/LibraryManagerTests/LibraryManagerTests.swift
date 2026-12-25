@@ -148,7 +148,11 @@ final class LibraryManagerTests: XCTestCase {
         try FileManager.default.createDirectory(at: bg1080Dir, withIntermediateDirectories: true)
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgDir.appendingPathComponent("track_dark.png"))
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgDir.appendingPathComponent("note_dark.png"))
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgDir.appendingPathComponent("skylabel.png"))
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgDir.appendingPathComponent("burst_mini.png"))
         try Data([0xFF, 0xD8, 0xFF]).write(to: bg1080Dir.appendingPathComponent("aegleseeker.jpg"))
+        try Data([0xFF, 0xD8, 0xFF]).write(to: bg1080Dir.appendingPathComponent("vulcanus.jpg"))
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: bg1080Dir.appendingPathComponent("vulcanus_clear.png"))
         try Data("RIFF".utf8).write(to: audioDir.appendingPathComponent("tap.wav"))
         try Data("RIFF".utf8).write(to: audioDir.appendingPathComponent("arc.wav"))
 
@@ -165,7 +169,14 @@ final class LibraryManagerTests: XCTestCase {
         XCTAssertEqual(resolved.side, .conflict)
         XCTAssertEqual(resolved.trackURL?.lastPathComponent, "track_dark.png")
         XCTAssertEqual(resolved.tapNoteURL?.lastPathComponent, "note_dark.png")
+        XCTAssertEqual(resolved.skyLabelURL?.lastPathComponent, "skylabel.png")
+        XCTAssertEqual(resolved.burstFlareURL?.lastPathComponent, "burst_mini.png")
         XCTAssertEqual(resolved.tapAudioURL?.lastPathComponent, "tap.wav")
         XCTAssertEqual(resolved.arcAudioURL?.lastPathComponent, "arc.wav")
+
+        let vulcanusSong = SongEntry(id: "vulcanus", titleLocalized: ["en": "Vulcanus"], artist: "Team Grimoire", side: 0, bg: "vulcanus")
+        let resolvedVulcanus = skinMgr.resolveGameplaySkin(for: vulcanusSong, songDirectory: tmp, themeOverrides: overrides)
+        XCTAssertEqual(resolvedVulcanus.backgroundURL?.lastPathComponent, "vulcanus.jpg")
+        XCTAssertEqual(resolvedVulcanus.backgroundOverlayURL?.lastPathComponent, "vulcanus_clear.png")
     }
 }

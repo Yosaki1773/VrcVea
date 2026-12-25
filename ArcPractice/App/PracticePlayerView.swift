@@ -45,12 +45,33 @@ struct MetalTrackViewRepresentable: UIViewRepresentable {
 }
 #endif
 
+/// Angled chamfered HUD card matching Arcaea's top-left Pause & top-right Score/Song geometry.
+private struct ChamferedCornerShape: Shape {
+    let cutBottomLeft: CGFloat
+    let cutBottomRight: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cutBottomRight))
+        p.addLine(to: CGPoint(x: rect.maxX - cutBottomRight, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + cutBottomLeft, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - cutBottomLeft))
+        p.closeSubpath()
+        return p
+    }
+}
+
 /// Full-screen chart practice player featuring:
-/// - 120Hz Interactive Metal 2.5D chart canvas textured with authentic `assets` skins (Light / Conflict / Colorless)
-/// - Native `tap.wav` / `arc.wav` + per-chart custom arc SFX (with synthesized zero-copyright fallback)
-/// - Live Score (`00'000'000` in Exo typography), Combo (`GeosansLight`), PM/FR badge & Early/Late mean offset HUD
-/// - 1,536-bin symmetric audio waveform timeline with upper-band draggable A/B loop markers
-/// - Signalsmith double-precision 32-bit float speed cache, base-rate device offset calibration & opacity sliders
+/// - 120Hz Interactive Metal 2.5D chart canvas with Additive Glow, dual-layer backgrounds,
+///   1:1 steep perspective, full-screen-width `Sky Input` line & `skylabel.png`
+/// - Authentic Arcaea 3-zone HUD:
+///   1. Center-track giant translucent `GeosansLight` Combo + glowing PM/FR dots
+///   2. Top-right angled Score (`03087583`), glowing progress bar, difficulty label & song jacket/title/artist
+///   3. Top-left angled `PAUSE ||` button + vertical Recollection Rate gauge (0–100)
+/// - Adjustable-opacity practice control drawer with 1,536-bin waveform, draggable A/B handles,
+///   0.01× speed control, Signalsmith double-precision cache & separated audio/judge offset calibration
 public struct PracticePlayerView: View {
     @EnvironmentObject private var env: AppEnvironment
     @EnvironmentObject private var preferences: PracticePreferencesStore
@@ -59,6 +80,7 @@ public struct PracticePlayerView: View {
     @Environment(\.dismiss) private var dismiss
 
     public let song: SongEntry
+    public let ratingClass: Int
     public let chartFileURL: URL
     public let audioFileURL: URL
 
@@ -78,10 +100,30 @@ public struct PracticePlayerView: View {
     @State private var loopRange = LoopRange()
     @State private var errorMessage: String?
 
-    public init(song: SongEntry, chartFileURL: URL, audioFileURL: URL) {
+    public init(song: SongEntry, ratingClass: Int = 2, chartFileURL: URL, audioFileURL: URL) {
         self.song = song
+        self.ratingClass = ratingClass
         self.chartFileURL = chartFileURL
         self.audioFileURL = audioFileURL
+    }
+
+    private var songProgress: Double {
+        let dur = Double(max(1, document?.maxTimeMs ?? 1))
+        return min(max(currentTimeMs / dur, 0.0), 1.0)
+    }
+
+    /// Visual-only Recollection Rate (`0...100`) for authentic left gauge feedback (never fails in practice mode).
+    private var practiceRecollectionRate: Double {
+        let total = max(1, stats.totalObjects)
+        let gain = Double(stats.pureCount) * (100.0 / Double(max(40, total / 2)))
+            + Double(stats.farCount) * (50.0 / Double(max(40, total / 2)))
+        let loss = Double(stats.lostCount) * 2.0
+        return min(100.0, max(0.0, gain - loss))
+    }
+
+    private var isLightSideUI: Bool {
+        guard let skin = activeSkin else { return true }
+        return !skin.side.isDarkTrackStyle
     }
 
     public var body: some View {
@@ -108,7 +150,11 @@ public struct PracticePlayerView: View {
             }
             #endif
 
-            // 3.0s absolute wall-clock lead-in countdown badge
+            // 1. Center-Track Giant Translucent Combo + PM/FR Dots (positioned right below Sky Input line)
+            centerTrackComboOverlay
+                .allowsHitTesting(false)
+
+            // 2. 3.0s Absolute Wall-Clock Lead-In Countdown Badge
             if leadInRemainingSec > 0.01 {
                 VStack(spacing: 6) {
                     Text(String(format: "%.1f", ceil(leadInRemainingSec * 10) / 10))
@@ -123,59 +169,42 @@ public struct PracticePlayerView: View {
                 .allowsHitTesting(false)
             }
 
-            VStack {
-                // Top Bar + Live Gameplay & Offset Analyzer HUD
+            // 3. Top-Left Pause + Recollection Gauge & Top-Right Score / Song Header
+            VStack(spacing: 0) {
                 HStack(alignment: .top) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.left.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                    }
-                    .opacity(preferences.entryButtonOpacity)
-
+                    topLeftPauseAndGauge
                     Spacer()
-
-                    gameplayHUD
-                        .allowsHitTesting(false)
-
-                    Spacer()
-
-                    HStack(spacing: 8) {
-                        if isSixKeyActive {
-                            Text("6K")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.purple.opacity(0.82), in: Capsule())
-                        }
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isPanelVisible.toggle()
-                            }
-                        } label: {
-                            Label(isPanelVisible ? "收起面板" : "练习面板", systemImage: "slider.horizontal.3")
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.black.opacity(0.65), in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .opacity(preferences.entryButtonOpacity)
-                    }
+                    topRightScoreAndSongHeader
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
+                .padding(.top, 0)
 
                 Spacer()
 
-                if isPanelVisible {
+                // Floating Practice Drawer Toggle & Optional Panel
+                if !isPanelVisible {
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isPanelVisible = true
+                            }
+                        } label: {
+                            Label("练习面板", systemImage: "slider.horizontal.3")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.black.opacity(0.62), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .opacity(preferences.entryButtonOpacity)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 10)
+                    }
+                } else {
                     practiceControlPanel
                         .opacity(preferences.panelOpacity)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
                 }
             }
 
@@ -204,53 +233,256 @@ public struct PracticePlayerView: View {
         }
     }
 
-    private var gameplayHUD: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 12) {
-                Text(formatScore(stats.score))
-                    .font(AppTypography.scoreFont(size: 25))
-                    .foregroundStyle(.white)
+    // MARK: - Authentic Arcaea 3-Zone Gameplay HUD
 
-                if stats.combo > 1 {
-                    Text("\(stats.combo) COMBO")
-                        .font(AppTypography.comboFont(size: 16))
-                        .foregroundStyle(stats.isPureMemory ? .cyan : .white)
-                }
+    private var centerTrackComboOverlay: some View {
+        VStack(spacing: 6) {
+            if stats.combo >= 2 {
+                Text("\(stats.combo)")
+                    .font(AppTypography.comboFont(size: 72))
+                    .foregroundStyle(
+                        isLightSideUI
+                            ? Color(red: 0.34, green: 0.22, blue: 0.44).opacity(0.62)
+                            : Color.white.opacity(0.66)
+                    )
+                    .shadow(color: Color.white.opacity(isLightSideUI ? 0.45 : 0.20), radius: 6)
 
-                if stats.isPureMemory {
-                    Text("PM")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.cyan.opacity(0.85), in: Capsule())
-                } else if stats.isFullRecall {
-                    Text("FR")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.purple.opacity(0.85), in: Capsule())
-                }
-            }
-
-            HStack(spacing: 10) {
-                Text("PURE \(stats.pureCount) (+\(stats.shinyPureCount))")
-                    .foregroundStyle(.cyan)
-                Text("FAR \(stats.farCount) (E\(stats.farEarlyCount)/L\(stats.farLateCount))")
-                    .foregroundStyle(.orange)
-                Text("LOST \(stats.lostCount)")
-                    .foregroundStyle(.red.opacity(0.9))
-                if stats.tapSampleCount > 0 {
-                    Text(String(format: "均偏 %+.1fms", stats.meanTapOffsetMs))
-                        .foregroundStyle(.yellow)
+                // PM / FR dual indicator dots directly beneath combo count
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(stats.isPureMemory ? Color(red: 0.42, green: 0.88, blue: 0.98) : Color.gray.opacity(0.32))
+                        .frame(width: 7, height: 7)
+                        .shadow(color: stats.isPureMemory ? .cyan : .clear, radius: 4)
+                    Circle()
+                        .fill(stats.isFullRecall ? Color(red: 0.78, green: 0.48, blue: 0.96) : Color.gray.opacity(0.32))
+                        .frame(width: 7, height: 7)
+                        .shadow(color: stats.isFullRecall ? .purple : .clear, radius: 4)
                 }
             }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .offset(y: 44) // Positioned on track center directly below the mid-screen Sky Input line
     }
+
+    private var topLeftPauseAndGauge: some View {
+        HStack(alignment: .top, spacing: 8) {
+            // Vertical Recollection Gauge (0...100)
+            VStack(spacing: 2) {
+                Text("\(Int(practiceRecollectionRate))")
+                    .font(AppTypography.scoreFont(size: 11))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.8), radius: 2)
+
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: 14, height: 158)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.32, green: 0.86, blue: 0.95),
+                                    Color(red: 0.62, green: 0.38, blue: 0.90)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 10, height: max(4, CGFloat(practiceRecollectionRate / 100.0) * 154))
+                        .padding(.bottom, 2)
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                )
+            }
+            .padding(.leading, 8)
+            .padding(.top, 6)
+            .allowsHitTesting(false)
+
+            // Angled PAUSE / Back / Panel Controls
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 0) {
+                    Button {
+                        togglePlayPause()
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text("PAUSE")
+                                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 58, height: 46)
+                        .background(
+                            Color(red: 0.16, green: 0.13, blue: 0.24).opacity(0.76),
+                            in: ChamferedCornerShape(cutBottomLeft: 0, cutBottomRight: 14)
+                        )
+                        .overlay(
+                            ChamferedCornerShape(cutBottomLeft: 0, cutBottomRight: 14)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 1)
+                        )
+                    }
+                    .opacity(preferences.entryButtonOpacity)
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                    }
+                    .padding(.leading, 6)
+                    .opacity(preferences.entryButtonOpacity)
+                }
+
+                // Compact live practice telemetry badge (PURE / FAR / LOST / Mean Offset)
+                HStack(spacing: 6) {
+                    Text("P \(stats.pureCount)(+\(stats.shinyPureCount))")
+                        .foregroundStyle(.cyan)
+                    Text("F \(stats.farCount)")
+                        .foregroundStyle(.orange)
+                    Text("L \(stats.lostCount)")
+                        .foregroundStyle(.pink)
+                    if stats.tapSampleCount > 0 {
+                        Text(String(format: "%+.1fms", stats.meanTapOffsetMs))
+                            .foregroundStyle(.yellow)
+                    }
+                    if isSixKeyActive {
+                        Text("6K")
+                            .padding(.horizontal, 4)
+                            .background(Color.purple.opacity(0.8), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.48), in: Capsule())
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var topRightScoreAndSongHeader: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            // Upper Angled Score & Song Progress Plate
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("SCORE")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    if isPanelVisible {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isPanelVisible = false
+                            }
+                        } label: {
+                            Text("收起面板")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .opacity(preferences.entryButtonOpacity)
+                    }
+                }
+
+                Text(formatAuthenticScore(stats.score))
+                    .font(AppTypography.scoreFont(size: 27))
+                    .foregroundStyle(.white)
+                    .tracking(1.0)
+
+                // Thin glowing song progress bar right under score
+                GeometryReader { barGeo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.22))
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(2, barGeo.size.width * CGFloat(songProgress)))
+                            .shadow(color: .white.opacity(0.8), radius: 3)
+                    }
+                }
+                .frame(height: 3)
+                .padding(.top, 2)
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 12)
+            .padding(.vertical, 7)
+            .frame(width: 224)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.20, green: 0.16, blue: 0.30).opacity(0.84),
+                        Color(red: 0.12, green: 0.10, blue: 0.20).opacity(0.78)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: ChamferedCornerShape(cutBottomLeft: 20, cutBottomRight: 0)
+            )
+            .overlay(
+                ChamferedCornerShape(cutBottomLeft: 20, cutBottomRight: 0)
+                    .stroke(Color.white.opacity(0.28), lineWidth: 1)
+            )
+
+            // Lower Song Jacket + Difficulty + Title / Artist Strip
+            HStack(spacing: 8) {
+                jacketThumbnail
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(difficultyBannerText())
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(difficultyTintColor())
+                    Text(song.displayTitle)
+                        .font(AppTypography.titleFont(size: 13))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(song.artist)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 5)
+            .background(
+                Color(red: 0.15, green: 0.11, blue: 0.23).opacity(0.68),
+                in: ChamferedCornerShape(cutBottomLeft: 14, cutBottomRight: 0)
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var jacketThumbnail: some View {
+        let dir = chartFileURL.deletingLastPathComponent()
+        #if canImport(UIKit)
+        if let jacketURL = skinManager.resolveSongJacketURL(in: dir),
+           let uiImg = UIImage(contentsOfFile: jacketURL.path) {
+            Image(uiImage: uiImg)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.45), lineWidth: 1))
+        } else {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.purple.opacity(0.4))
+                .frame(width: 40, height: 40)
+        }
+        #else
+        RoundedRectangle(cornerRadius: 4)
+            .fill(Color.purple.opacity(0.4))
+            .frame(width: 40, height: 40)
+        #endif
+    }
+
+    // MARK: - Practice Control Drawer
 
     private var practiceControlPanel: some View {
         VStack(spacing: 8) {
@@ -419,7 +651,6 @@ public struct PracticePlayerView: View {
             if let arcWav = skin.arcAudioURL {
                 try? backend.preloadHitSound(.skyTap, fileURL: arcWav)
             }
-            // Preload any chart-specific custom arc SFX (e.g. glass_wav / custom wav)
             let uniqueCustomSfx = Set(doc.allArcs.map(\.hitSound).filter { !$0.isEmpty && $0.lowercased() != "none" })
             for fxName in uniqueCustomSfx {
                 if let customURL = skinManager.resolveCustomArcSFX(named: fxName, songDirectory: songDir) {
@@ -525,11 +756,35 @@ public struct PracticePlayerView: View {
         return String(format: "%02d:%05.2f", mins, secs)
     }
 
-    private func formatScore(_ s: Int) -> String {
-        let padded = String(format: "%08d", max(0, s))
-        let a = padded.prefix(2)
-        let b = padded.dropFirst(2).prefix(3)
-        let c = padded.suffix(3)
-        return "\(a)'\(b)'\(c)"
+    /// Authentic 8-digit score format without separators (`03087583`).
+    private func formatAuthenticScore(_ s: Int) -> String {
+        String(format: "%08d", max(0, s))
+    }
+
+    private func difficultyBannerText() -> String {
+        let name: String
+        switch ratingClass {
+        case 0: name = "Past"
+        case 1: name = "Present"
+        case 2: name = "Future"
+        case 3: name = "Beyond"
+        case 4: name = "Eternal"
+        default: name = "Chart"
+        }
+        if let diff = song.difficulties.first(where: { $0.ratingClass == ratingClass }), diff.rating > 0 {
+            return "\(name) \(diff.rating)\(diff.ratingPlus ? "+" : "")"
+        }
+        return name
+    }
+
+    private func difficultyTintColor() -> Color {
+        switch ratingClass {
+        case 0: return Color(red: 0.35, green: 0.82, blue: 0.98)
+        case 1: return Color(red: 0.48, green: 0.88, blue: 0.50)
+        case 2: return Color(red: 0.80, green: 0.56, blue: 0.98)
+        case 3: return Color(red: 0.96, green: 0.34, blue: 0.44)
+        case 4: return Color(red: 0.72, green: 0.66, blue: 1.0)
+        default: return .white
+        }
     }
 }

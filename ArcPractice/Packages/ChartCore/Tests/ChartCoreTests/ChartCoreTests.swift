@@ -270,7 +270,7 @@ final class ChartCoreTests: XCTestCase {
             playbackRate: 1.0,
             isAutoPlay: false,
             judgmentSuspended: false,
-            touches: [TouchContactSample(touchID: 9, groundLane: nil, skyWorldX: 0.0, skyWorldY: 1.525, isNewTouchDown: true)]
+            touches: [TouchContactSample(touchID: 9, groundLane: nil, skyWorldX: 0.0, skyWorldY: 1.10, isNewTouchDown: true)]
         )
         XCTAssertEqual(r4.arcVisualStates[0], .active)
         XCTAssertEqual(r4.arcVisualStates[1], .redConflict)

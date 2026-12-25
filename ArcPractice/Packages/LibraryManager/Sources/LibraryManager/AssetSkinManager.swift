@@ -45,6 +45,7 @@ public enum ChartVisualSide: Int, Equatable, Sendable {
 public struct ResolvedGameplaySkin: Equatable, Sendable {
     public let side: ChartVisualSide
     public let backgroundURL: URL?
+    public let backgroundOverlayURL: URL?
     public let bgDarkenOverlayURL: URL?
     public let arcahvDebrisOverlayURL: URL?
 
@@ -66,10 +67,12 @@ public struct ResolvedGameplaySkin: Equatable, Sendable {
     public let arcTapBoxURL: URL?
     public let arcTapSfxBoxURL: URL?
     public let airInputLineURL: URL?
+    public let skyLabelURL: URL?
     public let heightIndicatorURL: URL?
 
     public let hitParticleSheetURL: URL?
     public let arcHoldParticleURL: URL?
+    public let burstFlareURL: URL?
     public let hitPureBadgeURL: URL?
     public let hitFarBadgeURL: URL?
     public let hitLostBadgeURL: URL?
@@ -186,6 +189,9 @@ public final class AssetSkinManager: ObservableObject {
         // 1. Background resolution: Global Override -> Song Folder custom bg -> Skin `img/bg/1080/<bg>.jpg` -> Side fallback
         let defaultBG = resolveBackground(named: song.bg, side: side, songDirectory: songDirectory)
         let activeBG = themeOverrides.resolvedBackgroundURL(defaultSongBackgroundURL: defaultBG)
+        let bgOverlay = themeOverrides.state.isGlobalBackgroundOverrideEnabled
+            ? nil
+            : resolveBackgroundOverlay(forBackgroundURL: activeBG, bgName: song.bg)
 
         // 2. Track resolution: Global Override -> Special thematic track -> Side track (`track.png` / `track_dark.png` / `track_colorless.png`)
         let defaultTrack = resolveTrackTexture(bgName: song.bg, side: side)
@@ -213,6 +219,7 @@ public final class AssetSkinManager: ObservableObject {
         return ResolvedGameplaySkin(
             side: side,
             backgroundURL: activeBG,
+            backgroundOverlayURL: bgOverlay,
             bgDarkenOverlayURL: assetURL("img/bg/bg_darken.png") ?? assetURL("img/t_bg_darken.png"),
             arcahvDebrisOverlayURL: assetURL("img/bg/1080/arcahv-debris.png"),
             trackURL: trackChoice.url,
@@ -231,9 +238,11 @@ public final class AssetSkinManager: ObservableObject {
             arcTapBoxURL: assetURL(arcTapModelTex),
             arcTapSfxBoxURL: assetURL(arcTapSfxTex),
             airInputLineURL: assetURL("img/air_input.png"),
+            skyLabelURL: assetURL("img/skylabel.png"),
             heightIndicatorURL: assetURL("img/height_indicator.png"),
             hitParticleSheetURL: assetURL(particleName) ?? assetURL("particle/note_light.png"),
             arcHoldParticleURL: assetURL("particle/particle_arc.png"),
+            burstFlareURL: assetURL("img/burst_mini.png") ?? assetURL("img/touch_effect.png"),
             hitPureBadgeURL: assetURL("img/hit_pure.png"),
             hitFarBadgeURL: assetURL("img/hit_far.png"),
             hitLostBadgeURL: assetURL("img/hit_lost.png"),
@@ -381,6 +390,19 @@ public final class AssetSkinManager: ObservableObject {
         case .light:
             return assetURL("img/bg/1080/base_light.jpg") ?? assetURL("img/bg_light.jpg")
         }
+    }
+
+    /// Resolves companion foreground layer (`<stem>_clear.png`, `<stem>-clear.png`, `<stem>_diamond.png`)
+    /// matching Arcaea's two-layer breathing background artwork (e.g. `vulcanus.jpg` + `vulcanus_clear.png`).
+    private func resolveBackgroundOverlay(forBackgroundURL bgURL: URL?, bgName: String) -> URL? {
+        let stem = bgURL?.deletingPathExtension().lastPathComponent ?? bgName
+        let suffixes = ["_clear.png", "-clear.png", "_diamond.png", "_.png"]
+        for suffix in suffixes {
+            if let hit = assetURL("img/bg/1080/\(stem)\(suffix)") {
+                return hit
+            }
+        }
+        return nil
     }
 
     private func resolveTrackTexture(bgName: String, side: ChartVisualSide) -> URL? {

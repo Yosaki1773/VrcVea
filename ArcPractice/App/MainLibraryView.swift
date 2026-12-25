@@ -22,6 +22,7 @@ public struct MainLibraryView: View {
     struct PracticeLaunchTarget: Identifiable {
         let id = UUID()
         let song: SongEntry
+        let ratingClass: Int
         let chartURL: URL
         let audioURL: URL
     }
@@ -152,6 +153,7 @@ public struct MainLibraryView: View {
             .fullScreenCover(item: $activePracticeTarget) { target in
                 PracticePlayerView(
                     song: target.song,
+                    ratingClass: target.ratingClass,
                     chartFileURL: target.chartURL,
                     audioFileURL: target.audioURL
                 )
@@ -316,7 +318,7 @@ public struct MainLibraryView: View {
             alertMessage = "未找到谱面文件 \(ratingClass).aff"
             return
         }
-        activePracticeTarget = PracticeLaunchTarget(song: song, chartURL: chartURL, audioURL: audioURL)
+        activePracticeTarget = PracticeLaunchTarget(song: song, ratingClass: ratingClass, chartURL: chartURL, audioURL: audioURL)
     }
 
     private func difficultyLabel(_ ratingClass: Int) -> String {

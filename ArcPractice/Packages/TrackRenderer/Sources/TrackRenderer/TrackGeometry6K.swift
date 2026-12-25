@@ -40,11 +40,11 @@ public struct SimultaneousConnectionAnchor: Equatable, Sendable {
 /// ray-unprojected multi-touch coordinates, and simultaneous note connection anchors.
 public enum TrackGeometry6K {
     public static let laneWidth: Float = 1.0
-    public static let trackNearZ: Float = 1.5
-    public static let trackFarZ: Float = -48.0
+    public static let trackNearZ: Float = 0.85
+    public static let trackFarZ: Float = -24.0
     public static let judgmentLineZ: Float = 0.0
-    public static let skyBaseY: Float = 0.45
-    public static let skyHeightScale: Float = 2.15
+    public static let skyBaseY: Float = 0.36
+    public static let skyHeightScale: Float = 1.48
 
     public static func laneCenterX(lane: Int) -> Float {
         (Float(lane) - 2.5) * laneWidth
@@ -130,8 +130,10 @@ public enum TrackGeometry6K {
 
     public static func effectiveCameraPose(from snapshot: ChartVisualSnapshot) -> EffectiveCameraPose {
         let ew = Float(min(max(snapshot.scene.enwidenCameraProgress, 0.0), 1.0))
-        let basePos = SIMD3<Float>(0.0, 4.6 + ew * 1.15, 5.2 + ew * 1.85)
-        let baseRot = SIMD3<Float>(-29.0 - ew * 2.5, 0.0, 0.0)
+        // Calibrated to match authentic Arcaea steep perspective:
+        // judgment line at ~85% screen height, far horizon at ~21% height, sky input centered at ~50% height.
+        let basePos = SIMD3<Float>(0.0, 2.25 + ew * 0.72, 2.15 + ew * 1.15)
+        let baseRot = SIMD3<Float>(-23.5 - ew * 1.8, 0.0, 0.0)
 
         let cam = snapshot.camera
         let pos = basePos + SIMD3<Float>(
@@ -144,7 +146,7 @@ public enum TrackGeometry6K {
             Float(cam.rotY),
             Float(cam.rotZ)
         )
-        return EffectiveCameraPose(position: pos, rotationDegrees: rot, fovDegrees: 58.0 + ew * 5.0)
+        return EffectiveCameraPose(position: pos, rotationDegrees: rot, fovDegrees: 62.0 + ew * 4.5)
     }
 
     public static func makeViewProjection(pose: EffectiveCameraPose, aspect: Float) -> simd_float4x4 {

@@ -94,21 +94,28 @@ public final class InteractiveMetalTrackView: MTKView {
     }
 }
 
-/// Full multi-texture 120Hz Metal 2.5D gameplay renderer supporting authentic `assets` skins
-/// (Light / Conflict / Colorless tracks, BPM-scrolling `track.png`, `note.png`, `note_hold_hi.png`,
-/// `arc_body_hi.png`, `arc_cap.png`, 6-face `models/tap_l.png` 3D boxes, `4×4` `particle/note_*.png`
-/// hit explosions, `hit_pure/far/lost.png` badges, and procedural fallbacks).
+/// High-fidelity 120Hz Metal 2.5D gameplay renderer featuring:
+/// - Dual-layer breathing background (`<bg>.jpg` + `<bg>_clear.png`/`_diamond.png` + `bg_darken.png`)
+/// - Calibrated 1:1 steep Arcaea perspective + BPM-scrolling 4K/6K track & 6K replacement UV slicing
+/// - Full-screen-width `air_input.png` (`Sky Input`) + right-aligned `skylabel.png` in 2D NDC
+/// - Dedicated Additive Glow pipeline (`sourceAlpha + one`) for radiant `lane_hit`, `burst_mini` hit flares,
+///   `4×4` `particle/note_*.png` crystal explosions, held `arc_cap` white-hot flares & orbiting `particle_arc` sparkles
+/// - Held-arc translucent vertical light curtain, Arc ground shadows, ArcTap ground shadows & double-hit tie lines
 public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let backgroundPipeline: MTLRenderPipelineState
     private let texturedPipeline: MTLRenderPipelineState
+    private let additiveTexturedPipeline: MTLRenderPipelineState
     private let solidPipeline: MTLRenderPipelineState
+    private let screenSpacePipeline: MTLRenderPipelineState
+    private let screenSpaceAdditivePipeline: MTLRenderPipelineState
     private let clampSampler: MTLSamplerState
     private let repeatVSampler: MTLSamplerState
 
     // Active loaded or procedural skin textures
     private var backgroundTexture: MTLTexture
+    private var bgOverlayTexture: MTLTexture
     private var bgDarkenTexture: MTLTexture
     private var debrisTexture: MTLTexture?
 
@@ -129,9 +136,12 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
     private var arcTapBoxTexture: MTLTexture
     private var arcTapSfxBoxTexture: MTLTexture
     private var airInputTexture: MTLTexture
+    private var skyLabelTexture: MTLTexture?
     private var heightIndicatorTexture: MTLTexture
 
     private var hitParticleSheetTexture: MTLTexture
+    private var arcHoldParticleTexture: MTLTexture
+    private var burstFlareTexture: MTLTexture
     private var hitPureBadgeTexture: MTLTexture
     private var hitFarBadgeTexture: MTLTexture
     private var hitLostBadgeTexture: MTLTexture
@@ -152,7 +162,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
     private var cachedConnections: [SimultaneousConnectionAnchor] = []
     private var latestInverseVP: simd_float4x4 = matrix_identity_float4x4
     private var latestSixKeyActive: Bool = false
-    private let unitZScale: Double = 0.085
+    private let unitZScale: Double = 0.056
 
     public init?(mtkView: MTKView) {
         guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice(),
@@ -187,7 +197,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         vertexDesc.attributes[2].bufferIndex = 0
         vertexDesc.layouts[0].stride = MemoryLayout<TrackVertex>.stride
 
-        func makePipeline(vertex: String, fragment: String, useVertexDesc: Bool) throws -> MTLRenderPipelineState {
+        func makePipeline(vertex: String, fragment: String, useVertexDesc: Bool, additive: Bool) throws -> MTLRenderPipelineState {
             let desc = MTLRenderPipelineDescriptor()
             desc.vertexFunction = library.makeFunction(name: vertex)
             desc.fragmentFunction = library.makeFunction(name: fragment)
@@ -197,21 +207,27 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             desc.colorAttachments[0].rgbBlendOperation = .add
             desc.colorAttachments[0].alphaBlendOperation = .add
             desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-            desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            desc.colorAttachments[0].destinationRGBBlendFactor = additive ? .one : .oneMinusSourceAlpha
             desc.colorAttachments[0].sourceAlphaBlendFactor = .one
-            desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            desc.colorAttachments[0].destinationAlphaBlendFactor = additive ? .one : .oneMinusSourceAlpha
             return try device.makeRenderPipelineState(descriptor: desc)
         }
 
-        guard let bgPipe = try? makePipeline(vertex: "backgroundVertex", fragment: "backgroundFragment", useVertexDesc: false),
-              let trkPipe = try? makePipeline(vertex: "trackVertex", fragment: "trackTexturedFragment", useVertexDesc: true),
-              let solPipe = try? makePipeline(vertex: "trackVertex", fragment: "solidColorFragment", useVertexDesc: true) else {
+        guard let bgPipe = try? makePipeline(vertex: "backgroundVertex", fragment: "backgroundFragment", useVertexDesc: false, additive: false),
+              let trkPipe = try? makePipeline(vertex: "trackVertex", fragment: "trackTexturedFragment", useVertexDesc: true, additive: false),
+              let addPipe = try? makePipeline(vertex: "trackVertex", fragment: "trackTexturedFragment", useVertexDesc: true, additive: true),
+              let solPipe = try? makePipeline(vertex: "trackVertex", fragment: "solidColorFragment", useVertexDesc: true, additive: false),
+              let scrPipe = try? makePipeline(vertex: "screenSpaceVertex", fragment: "trackTexturedFragment", useVertexDesc: true, additive: false),
+              let scrAddPipe = try? makePipeline(vertex: "screenSpaceVertex", fragment: "trackTexturedFragment", useVertexDesc: true, additive: true) else {
             return nil
         }
 
         self.backgroundPipeline = bgPipe
         self.texturedPipeline = trkPipe
+        self.additiveTexturedPipeline = addPipe
         self.solidPipeline = solPipe
+        self.screenSpacePipeline = scrPipe
+        self.screenSpaceAdditivePipeline = scrAddPipe
 
         let clampDesc = MTLSamplerDescriptor()
         clampDesc.minFilter = .linear
@@ -228,15 +244,16 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         guard let clampS = device.makeSamplerState(descriptor: clampDesc),
               let repeatS = device.makeSamplerState(descriptor: repeatDesc),
               let white = Self.makeSolidTexture(device: device, rgba: [255, 255, 255, 255]),
-              let transparentBlack = Self.makeSolidTexture(device: device, rgba: [0, 0, 0, 55]) else {
+              let clear = Self.makeSolidTexture(device: device, rgba: [0, 0, 0, 0]),
+              let softVignette = Self.makeSolidTexture(device: device, rgba: [0, 0, 0, 45]) else {
             return nil
         }
         self.clampSampler = clampS
         self.repeatVSampler = repeatS
 
-        // Seed procedural Light defaults before `applyGameplaySkin` is called
         self.backgroundTexture = ProceduralSkinTextureGenerator.makeBackgroundTexture(device: device, side: .light) ?? white
-        self.bgDarkenTexture = transparentBlack
+        self.bgOverlayTexture = clear
+        self.bgDarkenTexture = softVignette
         self.trackTexture = ProceduralSkinTextureGenerator.makeFourLaneTrackTexture(device: device, isDark: false) ?? white
         self.extraLaneTexture = white
         self.criticalLineTexture = white
@@ -254,6 +271,8 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         self.airInputTexture = white
         self.heightIndicatorTexture = white
         self.hitParticleSheetTexture = ProceduralSkinTextureGenerator.makeHitParticleSheet4x4(device: device, isDark: false) ?? white
+        self.arcHoldParticleTexture = self.arcCapTexture
+        self.burstFlareTexture = self.arcCapTexture
         self.hitPureBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "PURE", tint: .cyan) ?? white
         self.hitFarBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "FAR", tint: .orange) ?? white
         self.hitLostBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "LOST", tint: .systemPink) ?? white
@@ -265,17 +284,18 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Loads all authentic `assets` textures resolved by `AssetSkinManager`, falling back per-slot to side-matched procedural textures.
     public func applyGameplaySkin(_ skin: ResolvedGameplaySkin) {
         let isDark = skin.side.isDarkTrackStyle
         let white = Self.makeSolidTexture(device: device, rgba: [255, 255, 255, 255])!
-        let softVignette = Self.makeSolidTexture(device: device, rgba: [10, 10, 18, 85])!
+        let clear = Self.makeSolidTexture(device: device, rgba: [0, 0, 0, 0])!
+        let softVignette = Self.makeSolidTexture(device: device, rgba: [10, 10, 18, 65])!
 
         self.isReplacementTrackActive = skin.isReplacementFourKeyTrack
 
         self.backgroundTexture = Self.loadTexture(device: device, url: skin.backgroundURL)
             ?? ProceduralSkinTextureGenerator.makeBackgroundTexture(device: device, side: skin.side)
             ?? white
+        self.bgOverlayTexture = Self.loadTexture(device: device, url: skin.backgroundOverlayURL) ?? clear
         self.bgDarkenTexture = Self.loadTexture(device: device, url: skin.bgDarkenOverlayURL) ?? softVignette
         self.debrisTexture = Self.loadTexture(device: device, url: skin.arcahvDebrisOverlayURL)
 
@@ -308,11 +328,14 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             ?? white
         self.arcTapSfxBoxTexture = Self.loadTexture(device: device, url: skin.arcTapSfxBoxURL) ?? self.arcTapBoxTexture
         self.airInputTexture = Self.loadTexture(device: device, url: skin.airInputLineURL) ?? white
+        self.skyLabelTexture = Self.loadTexture(device: device, url: skin.skyLabelURL)
         self.heightIndicatorTexture = Self.loadTexture(device: device, url: skin.heightIndicatorURL) ?? white
 
         self.hitParticleSheetTexture = Self.loadTexture(device: device, url: skin.hitParticleSheetURL)
             ?? ProceduralSkinTextureGenerator.makeHitParticleSheet4x4(device: device, isDark: isDark)
             ?? white
+        self.arcHoldParticleTexture = Self.loadTexture(device: device, url: skin.arcHoldParticleURL) ?? self.arcCapTexture
+        self.burstFlareTexture = Self.loadTexture(device: device, url: skin.burstFlareURL) ?? self.arcHoldParticleTexture
         self.hitPureBadgeTexture = Self.loadTexture(device: device, url: skin.hitPureBadgeURL)
             ?? ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "PURE", tint: .cyan)
             ?? white
@@ -368,31 +391,29 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         latestInverseVP = vp.inverse
         latestSixKeyActive = snapshot.scene.enwidenLanesProgress > 0.35
 
+        let timeSec = Float(hostSec.truncatingRemainder(dividingBy: 3600.0))
         var uniforms = FrameUniforms(
             viewProjection: vp,
-            timeSeconds: Float(hostSec.truncatingRemainder(dividingBy: 3600.0)),
+            timeSeconds: timeSec,
             distortIntensity: Float(snapshot.scene.arcahvDistortIntensity),
             debrisIntensity: Float(snapshot.scene.arcahvDebrisIntensity),
             redlinePulse: Float(snapshot.scene.redlinePulseIntensity)
         )
 
-        // 1. Background + bg_darken Vignette Pass
+        // 1. Dual-Layer Background Pass (base bg + *_clear/*_diamond foreground + bg_darken)
         encoder.setRenderPipelineState(backgroundPipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
         encoder.setFragmentTexture(backgroundTexture, index: 0)
-        encoder.setFragmentTexture(bgDarkenTexture, index: 1)
+        encoder.setFragmentTexture(bgOverlayTexture, index: 1)
+        encoder.setFragmentTexture(bgDarkenTexture, index: 2)
         encoder.setFragmentSamplerState(clampSampler, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-        // Switch to 3D textured pipeline for gameplay elements (uniforms bound to vertex buffer index 1)
-        encoder.setRenderPipelineState(texturedPipeline)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-
         let baseNowFP = transport.timingEngine.floorPosition(at: snapshot.timeMs, timingGroupID: 0)
         let zScale = Float(speedConfig.effectiveScrollSpeed * unitZScale)
-        let vScrollOffset = Float(baseNowFP) * zScale * 0.18
+        let vScrollOffset = Float(baseNowFP) * zScale * 0.22
 
-        // 2. BPM-Scrolling 4K/6K Track Surface + Extra Lanes + Lane Dividers + Critical Line + Lane Hit Beams
+        // 2. BPM-Scrolling 4K/6K Track Surface, Dividers, Critical Line & Additive Lane Hit Beams
         drawTrackAndGuides(
             encoder: encoder,
             uniforms: &uniforms,
@@ -401,14 +422,23 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             vScrollOffset: vScrollOffset
         )
 
-        // 3. Multi-Texture Notes: Holds, Taps, 3D Arcs, ArcCaps, 6-Face 3D ArcTaps, Tie Lines & Hit Flipbooks
-        drawTexturedNotesAndEffects(
+        // 3. Full-Screen-Width Sky Input Line + Right-Aligned `Sky Input` Label (2D Screen-Space NDC)
+        drawFullWidthSkyInputOverlay(
+            encoder: encoder,
+            vp: vp,
+            aspect: aspect,
+            trackAlpha: Float(snapshot.scene.trackAlpha)
+        )
+
+        // 4. Textured 3D Notes, Arc Curtains, ArcTap Ground Shadows, Additive Glow VFX & Judgment Badges
+        drawTexturedNotesAndAdditiveEffects(
             encoder: encoder,
             uniforms: &uniforms,
             transport: transport,
             snapshot: snapshot,
             judgment: judgment,
-            zScale: zScale
+            zScale: zScale,
+            timeSec: timeSec
         )
 
         encoder.endEncoding()
@@ -416,7 +446,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         cmdBuffer.commit()
     }
 
-    // MARK: - Track, Dividers, Critical Line & Lane Hit Pass
+    // MARK: - Track Surface, Dividers, Critical Line & Additive Lane Hit Pass
 
     private func drawTrackAndGuides(
         encoder: MTLRenderCommandEncoder,
@@ -429,14 +459,17 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         guard trkAlpha > 0.001 else { return }
         let enwidenP = Float(snapshot.scene.enwidenLanesProgress)
 
+        encoder.setRenderPipelineState(texturedPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+
         let trackQuads = TrackGeometry6K.buildTrackQuads(
             enwidenLanesProgress: snapshot.scene.enwidenLanesProgress,
             trackAlpha: snapshot.scene.trackAlpha,
             isReplacementTrackActive: isReplacementTrackActive
         )
 
-        let vNear = (TrackGeometry6K.trackNearZ * 0.18) + vScrollOffset
-        let vFar = (TrackGeometry6K.trackFarZ * 0.18) + vScrollOffset
+        let vNear = (TrackGeometry6K.trackNearZ * 0.22) + vScrollOffset
+        let vFar = (TrackGeometry6K.trackFarZ * 0.22) + vScrollOffset
 
         var coreVerts: [TrackVertex] = []
         var nativeExtraVerts: [TrackVertex] = []
@@ -457,23 +490,23 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         drawBatch(encoder: encoder, verts: coreVerts, texture: trackTexture, sampler: repeatVSampler)
         drawBatch(encoder: encoder, verts: nativeExtraVerts, texture: extraLaneTexture, sampler: repeatVSampler)
 
-        // Lane Dividers (`track_lane_divider.png`)
+        // Crisp Lane Dividers (`track_lane_divider.png`)
         var divVerts: [TrackVertex] = []
         for boundary in [-1.0, 0.0, 1.0] as [Float] {
             appendTexturedFlatQuad(
                 to: &divVerts,
-                minX: boundary - 0.022, maxX: boundary + 0.022, y: 0.004,
+                minX: boundary - 0.018, maxX: boundary + 0.018, y: 0.004,
                 zNear: TrackGeometry6K.trackNearZ, zFar: TrackGeometry6K.trackFarZ,
-                color: SIMD4<Float>(1, 1, 1, trkAlpha * 0.85)
+                color: SIMD4<Float>(1, 1, 1, trkAlpha * 0.88)
             )
         }
         if enwidenP > 0.01 {
             for boundary in [-2.0, 2.0] as [Float] {
                 appendTexturedFlatQuad(
                     to: &divVerts,
-                    minX: boundary - 0.025, maxX: boundary + 0.025, y: 0.004,
+                    minX: boundary - 0.022, maxX: boundary + 0.022, y: 0.004,
                     zNear: TrackGeometry6K.trackNearZ, zFar: TrackGeometry6K.trackFarZ,
-                    color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP * 0.90)
+                    color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP * 0.92)
                 )
             }
         }
@@ -485,7 +518,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         appendTexturedFlatQuad(
             to: &critVerts,
             minX: -coreHalfW, maxX: coreHalfW, y: 0.012,
-            zNear: 0.08, zFar: -0.08,
+            zNear: 0.075, zFar: -0.075,
             color: SIMD4<Float>(1, 1, 1, trkAlpha)
         )
         drawBatch(encoder: encoder, verts: critVerts, texture: criticalLineTexture, sampler: clampSampler)
@@ -496,73 +529,107 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             appendTexturedFlatQuad(
                 to: &critExtVerts,
                 minX: -coreHalfW - extW, maxX: -coreHalfW, y: 0.012,
-                zNear: 0.08, zFar: -0.08,
+                zNear: 0.075, zFar: -0.075,
                 color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP)
             )
             appendTexturedFlatQuad(
                 to: &critExtVerts,
                 minX: coreHalfW, maxX: coreHalfW + extW, y: 0.012,
-                zNear: 0.08, zFar: -0.08,
+                zNear: 0.075, zFar: -0.075,
                 color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP)
             )
             drawBatch(encoder: encoder, verts: critExtVerts, texture: criticalExtraTexture, sampler: clampSampler)
         }
 
-        // Lane Hit Press Beams (`lane_hit.png`)
+        // Additive Glowing Lane Press Beams (`lane_hit.png`)
         if !judgment.pressedLanes.isEmpty {
+            encoder.setRenderPipelineState(additiveTexturedPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             var hitBeamVerts: [TrackVertex] = []
             for lane in judgment.pressedLanes {
                 let cx = TrackGeometry6K.laneCenterX(lane: lane)
                 appendTexturedFlatQuad(
                     to: &hitBeamVerts,
-                    minX: cx - 0.48, maxX: cx + 0.48, y: 0.008,
-                    zNear: 0.20, zFar: -16.0,
-                    color: SIMD4<Float>(0.78, 0.94, 1.0, 0.42 * trkAlpha)
+                    minX: cx - 0.49, maxX: cx + 0.49, y: 0.008,
+                    zNear: 0.16, zFar: -12.0,
+                    color: SIMD4<Float>(0.55, 0.88, 1.0, 0.65 * trkAlpha)
                 )
             }
             drawBatch(encoder: encoder, verts: hitBeamVerts, texture: laneHitTexture, sampler: clampSampler)
         }
-
-        // Sky Input Line (`air_input.png`)
-        let skyHalfW = (1.38 + enwidenP * 0.65) * TrackGeometry6K.laneWidth
-        let skyLineY = TrackGeometry6K.skyBaseY + TrackGeometry6K.skyHeightScale * 0.52
-        var skyLineVerts: [TrackVertex] = []
-        appendVerticalQuad(
-            to: &skyLineVerts,
-            minX: -skyHalfW, maxX: skyHalfW,
-            minY: skyLineY - 0.025, maxY: skyLineY + 0.025,
-            z: 0.0,
-            color: SIMD4<Float>(1, 1, 1, 0.55 * trkAlpha)
-        )
-        drawBatch(encoder: encoder, verts: skyLineVerts, texture: airInputTexture, sampler: clampSampler)
     }
 
-    // MARK: - Multi-Texture Notes, 3D Arcs, 6-Face ArcTaps & 4x4 Hit Flipbooks
+    // MARK: - Full-Screen-Width Sky Input Line & Right-Aligned `Sky Input` Label
 
-    private func drawTexturedNotesAndEffects(
+    private func drawFullWidthSkyInputOverlay(
+        encoder: MTLRenderCommandEncoder,
+        vp: simd_float4x4,
+        aspect: Float,
+        trackAlpha: Float
+    ) {
+        guard trackAlpha > 0.01 else { return }
+        let skyWorldY = TrackGeometry6K.skyBaseY + TrackGeometry6K.skyHeightScale * 0.62
+        let clip = vp * SIMD4<Float>(0.0, skyWorldY, 0.0, 1.0)
+        let ndcY = (abs(clip.w) > 1e-5) ? (clip.y / clip.w) : 0.0
+
+        // 1. Full-width radiant `air_input.png` spanning 100% of screen (`ndcX in [-1, +1]`)
+        encoder.setRenderPipelineState(screenSpaceAdditivePipeline)
+        let lineHalfH: Float = 0.022
+        var lineVerts: [TrackVertex] = []
+        appendScreenQuad(
+            to: &lineVerts,
+            minX: -1.0, maxX: 1.0,
+            minY: ndcY - lineHalfH, maxY: ndcY + lineHalfH,
+            color: SIMD4<Float>(1.0, 0.90, 0.98, 0.82 * trackAlpha)
+        )
+        drawBatch(encoder: encoder, verts: lineVerts, texture: airInputTexture, sampler: clampSampler)
+
+        // 2. Crisp right-aligned `img/skylabel.png` (`130 × 39`) sitting cleanly above the Sky Input line
+        if let labelTex = skyLabelTexture {
+            encoder.setRenderPipelineState(screenSpacePipeline)
+            let labelH: Float = 0.056
+            let labelW: Float = labelH * (130.0 / 39.0) / max(1.0, aspect)
+            let rightX: Float = 0.96
+            var labelVerts: [TrackVertex] = []
+            appendScreenQuad(
+                to: &labelVerts,
+                minX: rightX - labelW, maxX: rightX,
+                minY: ndcY + 0.008, maxY: ndcY + 0.008 + labelH,
+                color: SIMD4<Float>(1.0, 1.0, 1.0, 0.92 * trackAlpha)
+            )
+            drawBatch(encoder: encoder, verts: labelVerts, texture: labelTex, sampler: clampSampler)
+        }
+    }
+
+    // MARK: - Multi-Texture Notes, Arc Curtains, ArcTap Ground Shadows & Additive Glow VFX
+
+    private func drawTexturedNotesAndAdditiveEffects(
         encoder: MTLRenderCommandEncoder,
         uniforms: inout FrameUniforms,
         transport: PracticeTransportController,
         snapshot: ChartVisualSnapshot,
         judgment: JudgmentFrameResult,
-        zScale: Float
+        zScale: Float,
+        timeSec: Float
     ) {
         let nowMs = snapshot.timeMs
         let hidden = snapshot.scene.hiddenTimingGroupIDs
         let trkAlpha = Float(snapshot.scene.trackAlpha)
         let zMin = TrackGeometry6K.trackFarZ
-        let zMax: Float = 2.0
+        let zMax: Float = 1.6
 
         var holdNormalVerts: [TrackVertex] = []
         var holdHiVerts: [TrackVertex] = []
         var tapVerts: [TrackVertex] = []
         var arcBodyVerts: [TrackVertex] = []
         var arcBodyHiVerts: [TrackVertex] = []
-        var arcCapVerts: [TrackVertex] = []
+        var arcCapSolidVerts: [TrackVertex] = []
+        var arcCapAdditiveVerts: [TrackVertex] = []
+        var arcSparkleAdditiveVerts: [TrackVertex] = []
         var heightStemVerts: [TrackVertex] = []
         var arcTapBoxVerts: [TrackVertex] = []
         var arcTapSfxBoxVerts: [TrackVertex] = []
-        var solidAuxVerts: [TrackVertex] = [] // Arc shadows & simultaneous tie lines
+        var solidAuxVerts: [TrackVertex] = [] // Arc shadows, ArcTap ground shadows, vertical light curtains & tie lines
 
         var globalTapCounter = 0
         var globalHoldCounter = 0
@@ -592,7 +659,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 return -Float(fp - nowFP) * zScale
             }
 
-            // 1. Textured Holds (`note_hold` vs `note_hold_hi`)
+            // 1. Textured Holds
             for (localIdx, hold) in group.holds.enumerated() {
                 let gIdx = groupHoldStart + localIdx
                 let z1 = zForTime(Double(hold.startTimeMs))
@@ -606,26 +673,26 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
 
                 let cx = TrackGeometry6K.laneCenterX(lane: hold.lane) + clippedNear * slopeX
                 let alpha: Float = group.attributes.fadingHolds
-                    ? max(0.25, min(0.96, 1.0 - abs(clippedNear) / 36.0))
+                    ? max(0.25, min(0.96, 1.0 - abs(clippedNear) / 24.0))
                     : 0.96
                 if isHeld {
                     appendTexturedFlatQuad(
                         to: &holdHiVerts,
-                        minX: cx - 0.43, maxX: cx + 0.43, y: 0.016,
+                        minX: cx - 0.44, maxX: cx + 0.44, y: 0.016,
                         zNear: clippedNear, zFar: far,
                         color: SIMD4<Float>(1, 1, 1, alpha)
                     )
                 } else {
                     appendTexturedFlatQuad(
                         to: &holdNormalVerts,
-                        minX: cx - 0.43, maxX: cx + 0.43, y: 0.016,
+                        minX: cx - 0.44, maxX: cx + 0.44, y: 0.016,
                         zNear: clippedNear, zFar: far,
-                        color: SIMD4<Float>(1, 1, 1, alpha * 0.88)
+                        color: SIMD4<Float>(1, 1, 1, alpha * 0.90)
                     )
                 }
             }
 
-            // 2. Textured Ground Taps (`note.png` / `note_dark.png`, 247×64 aspect ratio)
+            // 2. Textured Ground Taps
             for (localIdx, tap) in group.taps.enumerated() {
                 let gIdx = groupTapStart + localIdx
                 if !isNoInput && judgment.consumedTapIndices.contains(gIdx) { continue }
@@ -634,13 +701,13 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 let cx = TrackGeometry6K.laneCenterX(lane: tap.lane) + z * slopeX
                 appendTexturedFlatQuad(
                     to: &tapVerts,
-                    minX: cx - 0.45, maxX: cx + 0.45, y: 0.028 + z * slopeY,
-                    zNear: z + 0.18, zFar: z - 0.18,
+                    minX: cx - 0.46, maxX: cx + 0.46, y: 0.025 + z * slopeY,
+                    zNear: z + 0.16, zFar: z - 0.16,
                     color: SIMD4<Float>(1, 1, 1, 0.98)
                 )
             }
 
-            // 3. Playable & Void Arcs (`arc_body` / `arc_body_hi`, `arc_cap`, `height_indicator`, 6-face `tap_l.obj` ArcTaps)
+            // 3. Playable & Void Arcs (Shadows + Held Vertical Light Curtain + 3D Prism + Radiant Cap & Sparkles + 6-Face ArcTaps)
             for (localArcIdx, arc) in group.arcs.enumerated() {
                 let gArcIdx = groupArcStart + localArcIdx
                 let zStart = zForTime(Double(arc.startTimeMs))
@@ -653,30 +720,73 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 let color = TrackGeometry6K.arcColorRGBA(arc.color, isVoid: arc.isVoid, trackingState: trackState)
                 let segments = arc.isZeroLength ? 1 : max(2, min(18, (arc.endTimeMs - arc.startTimeMs) / 55))
 
-                // Height indicator vertical stem (`height_indicator.png`)
+                // Height indicator vertical stem
                 if !arc.isVoid && !arc.isZeroLength && zStart >= zMin && zStart <= 0.05 && arc.startY > 0.05 {
                     let startW = TrackGeometry6K.arcWorldXY(affX: arc.startX, affY: arc.startY)
                     appendVerticalQuad(
                         to: &heightStemVerts,
-                        minX: startW.x - 0.022, maxX: startW.x + 0.022,
+                        minX: startW.x - 0.020, maxX: startW.x + 0.020,
                         minY: 0.02, maxY: startW.y,
                         z: zStart,
                         color: SIMD4<Float>(color.x, color.y, color.z, 0.72)
                     )
                 }
 
-                // Active `arc_cap.png` glowing contact disc at judgment plane `z = 0`
+                // Active Arc Contact Cap + Held Vertical Light Curtain + Blinding Additive Flare & Orbiting Sparkles
                 if !arc.isVoid && !arc.isZeroLength && Double(arc.startTimeMs) <= nowMs && nowMs <= Double(arc.endTimeMs) {
                     let capPos = arc.position(at: nowMs)
                     let capW = TrackGeometry6K.arcWorldXY(affX: capPos.x, affY: capPos.y)
-                    let capRadius: Float = (trackState == .active) ? 0.30 : 0.22
+                    let isHeld = (trackState == .active)
+
+                    // Translucent vertical light curtain dropping from arc head down to track judgment line
+                    if isHeld {
+                        let curtainHalfW: Float = 0.24
+                        let topCol = SIMD4<Float>(color.x, color.y, color.z, 0.42)
+                        let botCol = SIMD4<Float>(color.x, color.y, color.z, 0.14)
+                        let c0 = TrackVertex(position: [capW.x - curtainHalfW, 0.015, 0.0], texCoord: [0, 1], color: botCol)
+                        let c1 = TrackVertex(position: [capW.x + curtainHalfW, 0.015, 0.0], texCoord: [1, 1], color: botCol)
+                        let c2 = TrackVertex(position: [capW.x - curtainHalfW, capW.y, 0.0], texCoord: [0, 0], color: topCol)
+                        let c3 = TrackVertex(position: [capW.x + curtainHalfW, capW.y, 0.0], texCoord: [1, 0], color: topCol)
+                        solidAuxVerts.append(contentsOf: [c0, c1, c2, c2, c1, c3])
+                    }
+
+                    // Faceted `arc_cap.png`
+                    let capRadius: Float = isHeld ? 0.24 : 0.18
                     appendVerticalQuad(
-                        to: &arcCapVerts,
+                        to: &arcCapSolidVerts,
                         minX: capW.x - capRadius, maxX: capW.x + capRadius,
                         minY: capW.y - capRadius, maxY: capW.y + capRadius,
-                        z: 0.015,
-                        color: SIMD4<Float>(min(1, color.x + 0.2), min(1, color.y + 0.2), min(1, color.z + 0.2), 0.94)
+                        z: 0.018,
+                        color: SIMD4<Float>(color.x, color.y, color.z, isHeld ? 0.95 : 0.78)
                     )
+
+                    // Blinding Additive White-Tinted Core Flare + Continuous `particle_arc.png` Sparkles when held
+                    if isHeld {
+                        let pulse: Float = 0.90 + 0.12 * sin(timeSec * 36.0)
+                        let flareR: Float = 0.52 * pulse
+                        appendVerticalQuad(
+                            to: &arcCapAdditiveVerts,
+                            minX: capW.x - flareR, maxX: capW.x + flareR,
+                            minY: capW.y - flareR, maxY: capW.y + flareR,
+                            z: 0.032,
+                            color: SIMD4<Float>(min(1, color.x + 0.45), min(1, color.y + 0.45), min(1, color.z + 0.45), 0.95)
+                        )
+                        for pIdx in 0..<5 {
+                            let phase = (timeSec * 2.8 + Float(pIdx) * 0.20).truncatingRemainder(dividingBy: 1.0)
+                            let angle = Float(pIdx) * 1.256 + timeSec * 3.0
+                            let dist = 0.12 + phase * 0.48
+                            let sx = capW.x + cos(angle) * dist
+                            let sy = capW.y + sin(angle) * dist * 0.85
+                            let spR = 0.10 * (1.0 - phase * 0.65)
+                            appendVerticalQuad(
+                                to: &arcSparkleAdditiveVerts,
+                                minX: sx - spR, maxX: sx + spR,
+                                minY: sy - spR, maxY: sy + spR,
+                                z: 0.038,
+                                color: SIMD4<Float>(1.0, 0.92, 1.0, (1.0 - phase) * 0.88)
+                            )
+                        }
+                    }
                 }
 
                 for s in 0..<segments {
@@ -698,17 +808,17 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                             to: &solidAuxVerts,
                             a: SIMD3<Float>(w0.x, w0.y, segZ0),
                             b: SIMD3<Float>(w1.x, w1.y, segZ1),
-                            halfWidth: 0.032,
+                            halfWidth: 0.028,
                             color: color
                         )
                     } else {
-                        // Ground shadow ribbon projected onto y = 0.008
+                        // Ground shadow ribbon projected onto y = 0.009
                         appendRibbonSegment(
                             to: &solidAuxVerts,
-                            a: SIMD3<Float>(w0.x, 0.008, segZ0),
-                            b: SIMD3<Float>(w1.x, 0.008, segZ1),
-                            halfWidth: 0.16,
-                            color: SIMD4<Float>(0.04, 0.05, 0.09, 0.44 * trkAlpha)
+                            a: SIMD3<Float>(w0.x, 0.009, segZ0),
+                            b: SIMD3<Float>(w1.x, 0.009, segZ1),
+                            halfWidth: 0.15,
+                            color: SIMD4<Float>(0.12, 0.13, 0.18, 0.36 * trkAlpha)
                         )
                         // 3D Prism Arc textured with `arc_body_hi` when active or `arc_body` otherwise
                         if trackState == .active {
@@ -717,7 +827,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                                 a: SIMD3<Float>(w0.x, w0.y, segZ0),
                                 b: SIMD3<Float>(w1.x, w1.y, segZ1),
                                 halfWidth: 0.19,
-                                height: 0.135,
+                                height: 0.13,
                                 color: color
                             )
                         } else {
@@ -726,14 +836,14 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                                 a: SIMD3<Float>(w0.x, w0.y, segZ0),
                                 b: SIMD3<Float>(w1.x, w1.y, segZ1),
                                 halfWidth: 0.18,
-                                height: 0.13,
+                                height: 0.125,
                                 color: color
                             )
                         }
                     }
                 }
 
-                // 6-Face Textured 3D Box ArcTaps (`models/tap_l.obj` UV layout)
+                // 6-Face Textured 3D Box ArcTaps + Crisp Ground Shadow on Track (`y = 0.011`)
                 let hasCustomSfx = arc.hitSound.lowercased() != "none" && !arc.hitSound.isEmpty
                 for (subIdx, at) in arc.arcTaps.enumerated() {
                     let key = (Int64(gArcIdx) << 20) | Int64(subIdx)
@@ -742,6 +852,15 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                     if z < zMin || z > zMax { continue }
                     let pos = arc.position(at: Double(at.timeMs))
                     let w = TrackGeometry6K.arcWorldXY(affX: pos.x, affY: pos.y)
+
+                    // Ground shadow bar directly below floating ArcTap for effortless depth reading
+                    appendTexturedFlatQuad(
+                        to: &solidAuxVerts,
+                        minX: w.x - 0.38, maxX: w.x + 0.38, y: 0.011,
+                        zNear: z + 0.055, zFar: z - 0.055,
+                        color: SIMD4<Float>(0.12, 0.13, 0.18, 0.34 * trkAlpha)
+                    )
+
                     if hasCustomSfx {
                         appendSixFaceArcTapCube(to: &arcTapSfxBoxVerts, center: SIMD3<Float>(w.x, w.y, z))
                     } else {
@@ -751,7 +870,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Simultaneous Double-Hit Tie Lines (双押 / 天地连线)
+        // Simultaneous Double-Hit Tie Lines (天地双押连线)
         for conn in cachedConnections where !hidden.contains(conn.timingGroupID) {
             guard let integrator = transport.timingEngine.integrator(for: conn.timingGroupID) else { continue }
             let nowFP = integrator.floorPosition(at: nowMs)
@@ -761,21 +880,21 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 to: &solidAuxVerts,
                 a: SIMD3<Float>(conn.worldAX, conn.worldAY, z),
                 b: SIMD3<Float>(conn.worldBX, conn.worldBY, z),
-                thickness: 0.024,
+                thickness: 0.022,
                 color: SIMD4<Float>(0.92, 0.96, 1.0, 0.78)
             )
         }
 
-        // Draw Solid Shadows & Tie Lines
+        // Draw Solid Shadows, Arc Curtains & Tie Lines
         if !solidAuxVerts.isEmpty {
             encoder.setRenderPipelineState(solidPipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             submitVertices(encoder: encoder, verts: solidAuxVerts)
-            encoder.setRenderPipelineState(texturedPipeline)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         }
 
-        // Draw Textured Batches in Back-to-Front Layer Order
+        // Draw Standard Alpha-Blended Textured Note Layers
+        encoder.setRenderPipelineState(texturedPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         drawBatch(encoder: encoder, verts: holdNormalVerts, texture: holdTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: holdHiVerts, texture: holdHighlightTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: tapVerts, texture: tapNoteTexture, sampler: clampSampler)
@@ -784,10 +903,11 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         drawBatch(encoder: encoder, verts: arcBodyHiVerts, texture: arcBodyHighlightTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: arcTapBoxVerts, texture: arcTapBoxTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: arcTapSfxBoxVerts, texture: arcTapSfxBoxTexture, sampler: clampSampler)
-        drawBatch(encoder: encoder, verts: arcCapVerts, texture: arcCapTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcCapSolidVerts, texture: arcCapTexture, sampler: clampSampler)
 
-        // 4. 16-Frame (`4 × 4`) Hit Particle Flipbook (`particle/note_*.png`) + Floating `PURE / FAR / LOST` Badges
-        var particleVerts: [TrackVertex] = []
+        // Build Hit Explosion 4×4 Flipbooks, Ground Star Flares & 1.056:1 Judgment Word Badges
+        var particleAdditiveVerts: [TrackVertex] = []
+        var groundFlareAdditiveVerts: [TrackVertex] = []
         var pureBadgeVerts: [TrackVertex] = []
         var farBadgeVerts: [TrackVertex] = []
         var lostBadgeVerts: [TrackVertex] = []
@@ -807,32 +927,48 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 let u1 = u0 + 0.25
                 let v0 = row * 0.25
                 let v1 = v0 + 0.25
-                let burstHalf: Float = fx.grade == .shinyPure ? 0.92 : 0.78
+                let burstHalf: Float = fx.grade == .shinyPure ? 0.88 : 0.74
                 let tint: SIMD4<Float> = (fx.grade == .far)
-                    ? SIMD4<Float>(1.0, 0.78, 0.32, fade)
-                    : SIMD4<Float>(1.0, 1.0, 1.0, fade)
+                    ? SIMD4<Float>(1.0, 0.78, 0.32, fade * 0.95)
+                    : SIMD4<Float>(1.0, 1.0, 1.0, fade * 0.98)
                 appendVerticalQuadUV(
-                    to: &particleVerts,
+                    to: &particleAdditiveVerts,
                     minX: wx - burstHalf, maxX: wx + burstHalf,
                     minY: wy - burstHalf, maxY: wy + burstHalf,
-                    z: 0.04,
+                    z: 0.045,
                     u0: u0, v0: v0, u1: u1, v1: v1,
                     color: tint
                 )
+
+                // Extra radiant star flare burst at hit impact (`burst_mini.png`)
+                if p < 0.55 {
+                    let flareFade = (1.0 - p / 0.55)
+                    let flareHalf: Float = 0.55 + p * 0.45
+                    let flareTint = fx.isSkyHit
+                        ? SIMD4<Float>(0.96, 0.72, 1.0, flareFade * 0.92)
+                        : SIMD4<Float>(0.72, 0.94, 1.0, flareFade * 0.95)
+                    appendVerticalQuad(
+                        to: &groundFlareAdditiveVerts,
+                        minX: wx - flareHalf, maxX: wx + flareHalf,
+                        minY: wy - flareHalf * 0.75, maxY: wy + flareHalf * 0.75,
+                        z: 0.05,
+                        color: flareTint
+                    )
+                }
             }
 
-            // Floating Judgment Word Badge (`hit_pure.png` / `hit_far.png` / `hit_lost.png`)
-            let floatY = wy + 0.42 + p * 0.24
-            let badgeW: Float = 0.36
-            let badgeH: Float = 0.22
-            let badgeAlpha = min(1.0, fade * 1.25)
+            // Authentic `114×108` (~1.056:1) Judgment Word Sprite (`◆ PURE ◆`, `FAR`, `LOST`)
+            let floatY = wy + 0.34 + p * 0.20
+            let badgeW: Float = 0.44
+            let badgeH: Float = 0.42
+            let badgeAlpha = min(1.0, fade * 1.35)
             switch fx.grade {
             case .shinyPure, .pure:
                 appendVerticalQuad(
                     to: &pureBadgeVerts,
                     minX: wx - badgeW, maxX: wx + badgeW,
                     minY: floatY - badgeH, maxY: floatY + badgeH,
-                    z: 0.06,
+                    z: 0.065,
                     color: SIMD4<Float>(1, 1, 1, badgeAlpha)
                 )
             case .far:
@@ -840,7 +976,7 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                     to: &farBadgeVerts,
                     minX: wx - badgeW, maxX: wx + badgeW,
                     minY: floatY - badgeH, maxY: floatY + badgeH,
-                    z: 0.06,
+                    z: 0.065,
                     color: SIMD4<Float>(1, 1, 1, badgeAlpha)
                 )
             case .lost:
@@ -848,25 +984,34 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                     to: &lostBadgeVerts,
                     minX: wx - badgeW, maxX: wx + badgeW,
                     minY: floatY - badgeH, maxY: floatY + badgeH,
-                    z: 0.06,
+                    z: 0.065,
                     color: SIMD4<Float>(1, 1, 1, badgeAlpha)
                 )
             }
         }
 
-        drawBatch(encoder: encoder, verts: particleVerts, texture: hitParticleSheetTexture, sampler: clampSampler)
+        // Draw Additive Glow VFX Pass (`sourceAlpha + one` -> radiant white-hot cores & crystal flares!)
+        encoder.setRenderPipelineState(additiveTexturedPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        drawBatch(encoder: encoder, verts: arcCapAdditiveVerts, texture: burstFlareTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcSparkleAdditiveVerts, texture: arcHoldParticleTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: groundFlareAdditiveVerts, texture: burstFlareTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: particleAdditiveVerts, texture: hitParticleSheetTexture, sampler: clampSampler)
+
+        // Draw Crisp Judgment Word Badges & Optional Debris Overlay in Standard Alpha Mode
+        encoder.setRenderPipelineState(texturedPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         drawBatch(encoder: encoder, verts: pureBadgeVerts, texture: hitPureBadgeTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: farBadgeVerts, texture: hitFarBadgeTexture, sampler: clampSampler)
         drawBatch(encoder: encoder, verts: lostBadgeVerts, texture: hitLostBadgeTexture, sampler: clampSampler)
 
-        // 5. `arcahv-debris.png` screen overlay or procedural debris when `debrisIntensity > 0`
         let debris = Float(snapshot.scene.arcahvDebrisIntensity)
         if debris > 0.01, let debTex = debrisTexture {
             var debVerts: [TrackVertex] = []
             appendVerticalQuad(
                 to: &debVerts,
                 minX: -4.2, maxX: 4.2,
-                minY: -0.5, maxY: 4.2,
+                minY: -0.5, maxY: 3.6,
                 z: -3.0,
                 color: SIMD4<Float>(1, 1, 1, debris * 0.80)
             )
@@ -888,8 +1033,6 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         submitVertices(encoder: encoder, verts: verts)
     }
 
-    /// Submits triangle vertices safely: uses inline `setVertexBytes` when <= 4 KB,
-    /// and a shared `MTLBuffer` for larger batches to avoid Metal's 4096-byte inline validation limit.
     private func submitVertices(encoder: MTLRenderCommandEncoder, verts: [TrackVertex]) {
         guard !verts.isEmpty else { return }
         let byteLength = verts.count * MemoryLayout<TrackVertex>.stride
@@ -910,6 +1053,19 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: verts.count)
             }
         }
+    }
+
+    private func appendScreenQuad(
+        to verts: inout [TrackVertex],
+        minX: Float, maxX: Float,
+        minY: Float, maxY: Float,
+        color: SIMD4<Float>
+    ) {
+        let p0 = TrackVertex(position: [minX, minY, 0], texCoord: [0, 1], color: color)
+        let p1 = TrackVertex(position: [maxX, minY, 0], texCoord: [1, 1], color: color)
+        let p2 = TrackVertex(position: [minX, maxY, 0], texCoord: [0, 0], color: color)
+        let p3 = TrackVertex(position: [maxX, maxY, 0], texCoord: [1, 0], color: color)
+        verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
     }
 
     private func appendTexturedFlatQuad(
@@ -988,22 +1144,19 @@ public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
         verts.append(contentsOf: [aTop, aR, bTop, bTop, aR, bR])
     }
 
-    /// Full 6-face textured 3D box matching `models/tap_l.obj` / `tap_d.obj` unit-cube `[0,1]` per-face UVs.
     private func appendSixFaceArcTapCube(to verts: inout [TrackVertex], center: SIMD3<Float>) {
         let hw: Float = 0.42
-        let hh: Float = 0.072
-        let hd: Float = 0.16
+        let hh: Float = 0.068
+        let hd: Float = 0.14
         let topTint = SIMD4<Float>(1.0, 1.0, 1.0, 0.98)
         let frontTint = SIMD4<Float>(0.88, 0.92, 0.98, 0.98)
         let sideTint = SIMD4<Float>(0.76, 0.80, 0.88, 0.96)
 
-        // Top & Bottom
         appendTexturedFlatQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, y: center.y + hh, zNear: center.z + hd, zFar: center.z - hd, color: topTint)
         appendTexturedFlatQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, y: center.y - hh, zNear: center.z - hd, zFar: center.z + hd, color: sideTint)
-        // Front & Back
         appendVerticalQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, minY: center.y - hh, maxY: center.y + hh, z: center.z + hd, color: frontTint)
         appendVerticalQuad(to: &verts, minX: center.x + hw, maxX: center.x - hw, minY: center.y - hh, maxY: center.y + hh, z: center.z - hd, color: sideTint)
-        // Left & Right sides
+
         let l0 = TrackVertex(position: [center.x - hw, center.y - hh, center.z - hd], texCoord: [0, 1], color: sideTint)
         let l1 = TrackVertex(position: [center.x - hw, center.y - hh, center.z + hd], texCoord: [1, 1], color: sideTint)
         let l2 = TrackVertex(position: [center.x - hw, center.y + hh, center.z - hd], texCoord: [0, 0], color: sideTint)

@@ -21,7 +21,7 @@ struct TexturedVertexOut {
     float4 color;
 };
 
-// MARK: - Background Pass (with bg_darken vignette, arcahvdistort & redline pulse)
+// MARK: - Dual-Layer Background Pass (base bg + *_clear/*_diamond foreground + bg_darken + distort + redline)
 
 vertex TexturedVertexOut backgroundVertex(
     uint vertexID [[vertex_id]]
@@ -49,7 +49,8 @@ fragment float4 backgroundFragment(
     TexturedVertexOut in [[stage_in]],
     constant FrameUniforms &u [[buffer(0)]],
     texture2d<float> bgTexture [[texture(0)]],
-    texture2d<float> darkenTexture [[texture(1)]],
+    texture2d<float> bgOverlayTexture [[texture(1)]],
+    texture2d<float> darkenTexture [[texture(2)]],
     sampler linearSampler [[sampler(0)]]
 ) {
     float2 uv = in.texCoord;
@@ -60,8 +61,14 @@ fragment float4 backgroundFragment(
     }
 
     float4 texColor = bgTexture.sample(linearSampler, uv);
+
+    // Subtle vertical breathing motion for companion `*_clear.png` / `*_diamond.png` foreground layer
+    float2 ovUV = float2(uv.x, clamp(uv.y + sin(u.timeSeconds * 0.85) * 0.008, 0.0, 1.0));
+    float4 ovColor = bgOverlayTexture.sample(linearSampler, ovUV);
+    float3 composed = mix(texColor.rgb, ovColor.rgb, ovColor.a * 0.88);
+
     float4 vignette = darkenTexture.sample(linearSampler, in.texCoord);
-    float3 rgb = mix(texColor.rgb * 0.88, texColor.rgb * vignette.rgb, vignette.a * 0.65);
+    float3 rgb = mix(composed * 0.94, composed * vignette.rgb, vignette.a * 0.45);
 
     if (u.redlinePulse > 0.001) {
         float edgeMask = smoothstep(0.15, 0.85, abs(uv.x - 0.5) * 2.0);
@@ -70,7 +77,7 @@ fragment float4 backgroundFragment(
     return float4(rgb, 1.0);
 }
 
-// MARK: - 3D Textured & Solid Geometry Passes
+// MARK: - 3D Textured, Additive Glow & Solid Geometry Passes
 
 vertex TexturedVertexOut trackVertex(
     TexturedVertexIn in [[stage_in]],
@@ -78,6 +85,18 @@ vertex TexturedVertexOut trackVertex(
 ) {
     TexturedVertexOut out;
     out.position = u.viewProjection * float4(in.position, 1.0);
+    out.texCoord = in.texCoord;
+    out.color = in.color;
+    return out;
+}
+
+// MARK: - 2D Screen-Space NDC Pass (Full-Width Sky Input Line & SkyLabel)
+
+vertex TexturedVertexOut screenSpaceVertex(
+    TexturedVertexIn in [[stage_in]]
+) {
+    TexturedVertexOut out;
+    out.position = float4(in.position.xy, 0.0, 1.0);
     out.texCoord = in.texCoord;
     out.color = in.color;
     return out;

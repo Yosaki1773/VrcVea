@@ -36,7 +36,12 @@ CORE_FIXED_FILES = [
     "img/arc_body_hi.png",
     "img/arc_cap.png",
     "img/air_input.png",
+    "img/skylabel.png",
     "img/height_indicator.png",
+    "img/dot_pm.png",
+    "img/dot_fr.png",
+    "img/burst_mini.png",
+    "img/touch_effect.png",
     # Hit Judgment Badges
     "img/hit_pure.png",
     "img/hit_far.png",
