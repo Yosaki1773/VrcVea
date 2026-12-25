@@ -45,7 +45,11 @@ std::atomic<bool> gVtableHooksInstalled{false};
 std::atomic<bool> gVersionMatched{false};
 std::atomic<uint32_t> gExcLogCount{0};
 
-PracticeEngine gEngine;
+// Meyer's singleton avoids static-init-order overwrite after __attribute__((constructor))
+PracticeEngine& Engine() {
+    static PracticeEngine* inst = new PracticeEngine();
+    return *inst;
+}
 
 NSString* ProbeLogPath() {
     NSArray<NSString*>* dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -171,70 +175,71 @@ void ProbeTerminateHandler() {
 void LoadPersistedConfig() {
     NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
     if ([ud objectForKey:@"arc_practice_enabled"]) {
-        gEngine.config.enabled.store([ud boolForKey:@"arc_practice_enabled"]);
+        Engine().config.enabled.store([ud boolForKey:@"arc_practice_enabled"]);
     }
     if ([ud objectForKey:@"arc_practice_speed"]) {
         float s = [ud floatForKey:@"arc_practice_speed"];
         if (std::isfinite(s) && s >= 0.25f && s <= 2.0f) {
-            gEngine.config.speed.store(s);
+            Engine().config.speed.store(s);
         }
     }
     if ([ud objectForKey:@"arc_practice_preserve_pitch"]) {
-        gEngine.config.preservePitch.store([ud boolForKey:@"arc_practice_preserve_pitch"]);
+        Engine().config.preservePitch.store([ud boolForKey:@"arc_practice_preserve_pitch"]);
     }
     if ([ud objectForKey:@"arc_practice_fixed_flow"]) {
-        gEngine.config.fixedFlow.store([ud boolForKey:@"arc_practice_fixed_flow"]);
+        Engine().config.fixedFlow.store([ud boolForKey:@"arc_practice_fixed_flow"]);
     }
     if ([ud objectForKey:@"arc_practice_lead_in"]) {
-        gEngine.config.leadInEnabled.store([ud boolForKey:@"arc_practice_lead_in"]);
+        Engine().config.leadInEnabled.store([ud boolForKey:@"arc_practice_lead_in"]);
     }
     if ([ud objectForKey:@"arc_practice_no_fail"]) {
-        gEngine.config.noFail.store([ud boolForKey:@"arc_practice_no_fail"]);
+        Engine().config.noFail.store([ud boolForKey:@"arc_practice_no_fail"]);
     }
 }
 
 void SavePersistedConfig() {
     NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
-    [ud setBool:gEngine.config.enabled.load() forKey:@"arc_practice_enabled"];
-    [ud setFloat:gEngine.config.speed.load() forKey:@"arc_practice_speed"];
-    [ud setBool:gEngine.config.preservePitch.load() forKey:@"arc_practice_preserve_pitch"];
-    [ud setBool:gEngine.config.fixedFlow.load() forKey:@"arc_practice_fixed_flow"];
-    [ud setBool:gEngine.config.leadInEnabled.load() forKey:@"arc_practice_lead_in"];
-    [ud setBool:gEngine.config.noFail.load() forKey:@"arc_practice_no_fail"];
+    [ud setBool:Engine().config.enabled.load() forKey:@"arc_practice_enabled"];
+    [ud setFloat:Engine().config.speed.load() forKey:@"arc_practice_speed"];
+    [ud setBool:Engine().config.preservePitch.load() forKey:@"arc_practice_preserve_pitch"];
+    [ud setBool:Engine().config.fixedFlow.load() forKey:@"arc_practice_fixed_flow"];
+    [ud setBool:Engine().config.leadInEnabled.load() forKey:@"arc_practice_lead_in"];
+    [ud setBool:Engine().config.noFail.load() forKey:@"arc_practice_no_fail"];
 }
 
 // ============================================================================
 // Writable __DATA vtable hook trampolines
 // ============================================================================
 bool HookedGameSceneInit(void* self) {
-    gEngine.onBeforeSceneInit(self);
+    Engine().setSlide(gMainImageSlide);
+    Engine().onBeforeSceneInit(self);
     bool ok = gOrigGameSceneInit ? gOrigGameSceneInit(self) : false;
     if (ok && self) {
-        gEngine.onAfterSceneInit(self);
-        auto st = gEngine.snapshot();
+        Engine().onAfterSceneInit(self);
+        auto st = Engine().snapshot();
         AppendProbeLog([NSString stringWithFormat:
             @"GameScene::init OK scene=%p dur=%dms enabled=%d speed=%.2fx fixedFlow=%d A=%d B=%d",
-            self, st.durationMs, gEngine.config.enabled.load() ? 1 : 0,
-            gEngine.config.speed.load(), gEngine.config.fixedFlow.load() ? 1 : 0,
-            gEngine.config.loopAMs.load(), gEngine.config.loopBMs.load()]);
+            self, st.durationMs, Engine().config.enabled.load() ? 1 : 0,
+            Engine().config.speed.load(), Engine().config.fixedFlow.load() ? 1 : 0,
+            Engine().config.loopAMs.load(), Engine().config.loopBMs.load()]);
     }
     return ok;
 }
 
 void HookedGameSceneVisit(void* self, void* a1, void* a2, uint64_t a3, void* a4) {
-    gEngine.onBeforeSceneVisit(self);
+    Engine().onBeforeSceneVisit(self);
     if (gOrigGameSceneVisit) {
         gOrigGameSceneVisit(self, a1, a2, a3, a4);
     }
-    gEngine.onAfterSceneVisit(self);
+    Engine().onAfterSceneVisit(self);
 }
 
 void HookedGameSceneDtor(void* self) {
-    if (self && gEngine.activeScene.load(std::memory_order_relaxed) == self) {
+    if (self && Engine().activeScene.load(std::memory_order_relaxed) == self) {
         AppendProbeLog([NSString stringWithFormat:@"~GameScene scene=%p frames=%llu rounds=%u",
-                        self, gEngine.frameCount.load(), gEngine.rounds.load()]);
+                        self, Engine().frameCount.load(), Engine().rounds.load()]);
     }
-    gEngine.onSceneDestroy(self);
+    Engine().onSceneDestroy(self);
     if (gOrigGameSceneDtor) {
         gOrigGameSceneDtor(self);
     }
@@ -242,7 +247,7 @@ void HookedGameSceneDtor(void* self) {
 
 void HookedGameSceneFinished(void* delegateSelf, uint32_t cleared) {
     void* scene = reinterpret_cast<char*>(delegateSelf) - addr::kGameSceneDelegateThisDelta;
-    if (gEngine.onSongFinished(scene)) {
+    if (Engine().onSongFinished(scene)) {
         AppendProbeLog([NSString stringWithFormat:@"Intercepted onSongFinished (cleared=%u) for practice safety.", cleared]);
         return;
     }
@@ -253,7 +258,7 @@ void HookedGameSceneFinished(void* delegateSelf, uint32_t cleared) {
 
 void InstallVtableHooks() {
     gMainImageSlide = _dyld_get_image_vmaddr_slide(0);
-    gEngine.setSlide(gMainImageSlide);
+    Engine().setSlide(gMainImageSlide);
     const char* imgName = _dyld_get_image_name(0);
     AppendProbeLog([NSString stringWithFormat:@"Main image: %s slide=0x%lx",
                     imgName ? imgName : "(null)", static_cast<unsigned long>(gMainImageSlide)]);
@@ -680,22 +685,22 @@ NSString* FormatMs(int32_t ms) {
 }
 
 - (void)syncControlsFromEngine {
-    auto st = gEngine.snapshot();
-    self.enabledSwitch.on = gEngine.config.enabled.load();
-    float spd = gEngine.config.speed.load();
+    auto st = Engine().snapshot();
+    self.enabledSwitch.on = Engine().config.enabled.load();
+    float spd = Engine().config.speed.load();
     self.speedSlider.value = spd;
     self.speedValueLabel.text = [NSString stringWithFormat:@"倍速: %.2fx", spd];
-    self.preservePitchSwitch.on = gEngine.config.preservePitch.load();
-    self.fixedFlowSwitch.on = gEngine.config.fixedFlow.load();
-    self.noFailSwitch.on = gEngine.config.noFail.load();
-    self.loopSwitch.on = gEngine.config.loopEnabled.load();
-    self.leadInSwitch.on = gEngine.config.leadInEnabled.load();
+    self.preservePitchSwitch.on = Engine().config.preservePitch.load();
+    self.fixedFlowSwitch.on = Engine().config.fixedFlow.load();
+    self.noFailSwitch.on = Engine().config.noFail.load();
+    self.loopSwitch.on = Engine().config.loopEnabled.load();
+    self.leadInSwitch.on = Engine().config.leadInEnabled.load();
 
     int32_t maxDur = st.durationMs > 1000 ? st.durationMs : 240000;
     self.loopASlider.maximumValue = maxDur;
     self.loopBSlider.maximumValue = maxDur;
-    int32_t aMs = std::clamp<int32_t>(gEngine.config.loopAMs.load(), 0, maxDur);
-    int32_t bMs = gEngine.config.loopBMs.load();
+    int32_t aMs = std::clamp<int32_t>(Engine().config.loopAMs.load(), 0, maxDur);
+    int32_t bMs = Engine().config.loopBMs.load();
     self.loopASlider.value = aMs;
     self.loopBSlider.value = (bMs > 0 && bMs <= maxDur) ? bMs : maxDur;
     self.loopALabel.text = [NSString stringWithFormat:@"A 点 (起点): %@", FormatMs(aMs)];
@@ -714,10 +719,10 @@ NSString* FormatMs(int32_t ms) {
 
 - (void)openPanel {
     self.panelVisible = YES;
-    auto st = gEngine.snapshot();
+    auto st = Engine().snapshot();
     if (st.inSong && !st.paused) {
         self.pausedByPanel = YES;
-        gEngine.pendingPauseCmd.store(1);
+        Engine().pendingPauseCmd.store(1);
     } else {
         self.pausedByPanel = NO;
     }
@@ -735,23 +740,23 @@ NSString* FormatMs(int32_t ms) {
     self.panelCard.hidden = YES;
     if (self.pausedByPanel) {
         self.pausedByPanel = NO;
-        gEngine.pendingPauseCmd.store(2);
+        Engine().pendingPauseCmd.store(2);
     }
 }
 
 - (void)onSwitchesChanged {
-    gEngine.config.enabled.store(self.enabledSwitch.isOn);
-    gEngine.config.preservePitch.store(self.preservePitchSwitch.isOn);
-    gEngine.config.fixedFlow.store(self.fixedFlowSwitch.isOn);
-    gEngine.config.noFail.store(self.noFailSwitch.isOn);
-    gEngine.config.loopEnabled.store(self.loopSwitch.isOn);
-    gEngine.config.leadInEnabled.store(self.leadInSwitch.isOn);
+    Engine().config.enabled.store(self.enabledSwitch.isOn);
+    Engine().config.preservePitch.store(self.preservePitchSwitch.isOn);
+    Engine().config.fixedFlow.store(self.fixedFlowSwitch.isOn);
+    Engine().config.noFail.store(self.noFailSwitch.isOn);
+    Engine().config.loopEnabled.store(self.loopSwitch.isOn);
+    Engine().config.leadInEnabled.store(self.leadInSwitch.isOn);
     SavePersistedConfig();
 }
 
 - (void)applySpeed:(float)raw {
     float q = std::round(std::clamp(raw, 0.25f, 2.00f) * 100.0f) / 100.0f;
-    gEngine.config.speed.store(q);
+    Engine().config.speed.store(q);
     self.speedSlider.value = q;
     self.speedValueLabel.text = [NSString stringWithFormat:@"倍速: %.2fx", q];
     SavePersistedConfig();
@@ -766,30 +771,30 @@ NSString* FormatMs(int32_t ms) {
 }
 
 - (void)onSpeedDeltaTapped:(UIButton*)btn {
-    [self applySpeed:gEngine.config.speed.load() + (btn.tag / 100.0f)];
+    [self applySpeed:Engine().config.speed.load() + (btn.tag / 100.0f)];
 }
 
 - (void)setLoopAMs:(int32_t)val {
-    auto st = gEngine.snapshot();
+    auto st = Engine().snapshot();
     int32_t maxDur = st.durationMs > 1000 ? st.durationMs : 240000;
     int32_t clamped = std::clamp<int32_t>(val, 0, std::max<int32_t>(0, maxDur - 1000));
-    gEngine.config.loopAMs.store(clamped);
-    int32_t bMs = gEngine.config.loopBMs.load();
+    Engine().config.loopAMs.store(clamped);
+    int32_t bMs = Engine().config.loopBMs.load();
     if (bMs > 0 && bMs < clamped + 1000) {
-        gEngine.config.loopBMs.store(std::min<int32_t>(maxDur, clamped + 5000));
+        Engine().config.loopBMs.store(std::min<int32_t>(maxDur, clamped + 5000));
     }
     [self syncControlsFromEngine];
 }
 
 - (void)setLoopBMs:(int32_t)val {
-    auto st = gEngine.snapshot();
+    auto st = Engine().snapshot();
     int32_t maxDur = st.durationMs > 1000 ? st.durationMs : 240000;
-    int32_t aMs = gEngine.config.loopAMs.load();
+    int32_t aMs = Engine().config.loopAMs.load();
     if (val >= maxDur - 200) {
-        gEngine.config.loopBMs.store(0);
+        Engine().config.loopBMs.store(0);
     } else {
         int32_t clamped = std::clamp<int32_t>(val, aMs + 1000, maxDur);
-        gEngine.config.loopBMs.store(clamped);
+        Engine().config.loopBMs.store(clamped);
     }
     [self syncControlsFromEngine];
 }
@@ -804,17 +809,17 @@ NSString* FormatMs(int32_t ms) {
 
 - (void)onLoopAButton:(UIButton*)btn {
     if (btn.tag == 999999) {
-        auto st = gEngine.snapshot();
+        auto st = Engine().snapshot();
         if (st.inSong && st.chartTimeMs >= 0) {
             [self setLoopAMs:st.chartTimeMs];
         }
         return;
     }
-    [self setLoopAMs:gEngine.config.loopAMs.load() + static_cast<int32_t>(btn.tag)];
+    [self setLoopAMs:Engine().config.loopAMs.load() + static_cast<int32_t>(btn.tag)];
 }
 
 - (void)onLoopBButton:(UIButton*)btn {
-    auto st = gEngine.snapshot();
+    auto st = Engine().snapshot();
     int32_t maxDur = st.durationMs > 1000 ? st.durationMs : 240000;
     if (btn.tag == 999999) {
         if (st.inSong && st.chartTimeMs >= 0) {
@@ -822,22 +827,22 @@ NSString* FormatMs(int32_t ms) {
         }
         return;
     }
-    int32_t cur = gEngine.config.loopBMs.load();
+    int32_t cur = Engine().config.loopBMs.load();
     if (cur <= 0) cur = maxDur;
     [self setLoopBMs:cur + static_cast<int32_t>(btn.tag)];
 }
 
 - (void)onClearLoopTapped {
-    gEngine.config.loopAMs.store(0);
-    gEngine.config.loopBMs.store(0);
-    gEngine.config.loopEnabled.store(false);
+    Engine().config.loopAMs.store(0);
+    Engine().config.loopBMs.store(0);
+    Engine().config.loopEnabled.store(false);
     [self syncControlsFromEngine];
 }
 
 - (void)onRestartTapped {
     self.pausedByPanel = NO;
     [self closePanel];
-    gEngine.pendingRetry.store(true);
+    Engine().pendingRetry.store(true);
 }
 
 - (void)onPillDragged:(UIPanGestureRecognizer*)gr {
@@ -850,9 +855,9 @@ NSString* FormatMs(int32_t ms) {
 
 - (void)refreshUI {
     if (!self.pillButton) return;
-    auto st = gEngine.snapshot();
-    const bool enabled = gEngine.config.enabled.load();
-    const float spd = gEngine.config.speed.load();
+    auto st = Engine().snapshot();
+    const bool enabled = Engine().config.enabled.load();
+    const float spd = Engine().config.speed.load();
 
     if (st.inSong) {
         NSString* title = nil;
@@ -860,7 +865,7 @@ NSString* FormatMs(int32_t ms) {
             title = [NSString stringWithFormat:@"READY %.1fs", st.leadInRemainingMs / 1000.0f];
         } else if (!enabled) {
             title = [NSString stringWithFormat:@"OFF %@", FormatMs(st.chartTimeMs)];
-        } else if (gEngine.config.loopEnabled.load()) {
+        } else if (Engine().config.loopEnabled.load()) {
             title = [NSString stringWithFormat:@"%.2fx A-B #%u %@", spd, st.rounds + 1, FormatMs(st.chartTimeMs)];
         } else {
             title = [NSString stringWithFormat:@"%.2fx %@", spd, FormatMs(st.chartTimeMs)];

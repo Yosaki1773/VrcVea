@@ -156,6 +156,7 @@ public:
     std::atomic<int32_t> lastFmodError{0};
 
     void setSlide(intptr_t slide) { slide_ = slide; }
+    intptr_t slide() const { return slide_; }
 
     static int64_t monotonicNs() {
         timespec t{};
@@ -174,6 +175,7 @@ public:
     }
 
     void* corePtr() const {
+        if (slide_ == 0) return nullptr;
         auto** slot = reinterpret_cast<void**>(static_cast<uintptr_t>(slide_) + addr::kCoreSingletonPtr);
         return slot ? *slot : nullptr;
     }
