@@ -1,0 +1,272 @@
+name: Build Unity Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag containing ArcPractice-Unity-Xcode.tar.gz (or .zip)"
+        required: false
+        default: ""
+        type: string
+      xcode_archive_url:
+        description: "Direct URL to exported Unity Xcode archive (.tar.gz or .zip), optional if release_tag or repo path is used"
+        required: false
+        default: ""
+        type: string
+      xcode_project_path:
+        description: "In-repo path to exported Unity Xcode folder (optional if using Git LFS)"
+        required: false
+        default: "ArcPracticeUnity/iOSExport"
+        type: string
+      configuration:
+        description: "Xcode build configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unity-unsigned-ipa:
+    name: Build Unity Unsigned arm64 IPA (iPadOS 16+)
+    # Auto-trigger on releases only when tag starts with xcode-v* (manual workflow_dispatch always runs)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'xcode-v')
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Inspect active Xcode toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          clang --version
+
+      - name: Locate or fetch exported Unity Xcode project
+        id: fetch_xcode
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_ARCHIVE_URL: ${{ inputs.xcode_archive_url }}
+          INPUT_REPO_PATH: ${{ inputs.xcode_project_path || 'ArcPracticeUnity/iOSExport' }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/unity-xcode-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          REL_TAG="${INPUT_RELEASE_TAG:-$EVENT_RELEASE_TAG}"
+          ARCHIVE_FILE=""
+
+          if [ -n "$REL_TAG" ]; then
+            echo "Downloading Xcode export asset from GitHub Release tag: $REL_TAG"
+            gh release download "$REL_TAG" \
+              --dir "$STAGE_DIR/dl" \
+              --pattern "*Xcode*.tar.gz" \
+              --pattern "*Xcode*.zip" \
+              --pattern "*.tar.gz" \
+              --pattern "*.zip" || true
+            ARCHIVE_FILE=$(find "$STAGE_DIR/dl" -maxdepth 2 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.zip" \) | head -n 1 || true)
+            if [ -z "$ARCHIVE_FILE" ]; then
+              echo "ERROR: No .tar.gz or .zip Xcode export asset found in release '$REL_TAG'"
+              exit 1
+            fi
+          elif [ -n "$INPUT_ARCHIVE_URL" ]; then
+            echo "Downloading Xcode export archive from URL..."
+            mkdir -p "$STAGE_DIR/dl"
+            if [[ "$INPUT_ARCHIVE_URL" == *.zip* ]]; then
+              ARCHIVE_FILE="$STAGE_DIR/dl/xcode.zip"
+            else
+              ARCHIVE_FILE="$STAGE_DIR/dl/xcode.tar.gz"
+            fi
+            curl -fL "$INPUT_ARCHIVE_URL" -o "$ARCHIVE_FILE"
+          fi
+
+          if [ -n "$ARCHIVE_FILE" ]; then
+            echo "Extracting archive: $ARCHIVE_FILE"
+            mkdir -p "$STAGE_DIR/extracted"
+            if [[ "$ARCHIVE_FILE" == *.zip ]]; then
+              unzip -q "$ARCHIVE_FILE" -d "$STAGE_DIR/extracted"
+            else
+              tar -xzf "$ARCHIVE_FILE" -C "$STAGE_DIR/extracted"
+            fi
+            PROJ_PATH=$(find "$STAGE_DIR/extracted" -maxdepth 3 -name "Unity-iPhone.xcodeproj" -type d | head -n 1 || true)
+            if [ -z "$PROJ_PATH" ]; then
+              echo "ERROR: Unity-iPhone.xcodeproj not found inside extracted archive"
+              exit 1
+            fi
+            XCODE_DIR="$(dirname "$PROJ_PATH")"
+          else
+            if [ ! -d "$INPUT_REPO_PATH/Unity-iPhone.xcodeproj" ]; then
+              echo "ERROR: No release_tag, xcode_archive_url, or in-repo Unity-iPhone.xcodeproj at '$INPUT_REPO_PATH'."
+              echo "Export from Unity Editor (ArcPractice -> iOS -> Export iOS Xcode Project), pack with ArcPracticeUnity/Tools/package_ios_xcode_export.py, and attach to a xcode-v* GitHub Release."
+              exit 1
+            fi
+            XCODE_DIR="$(cd "$INPUT_REPO_PATH" && pwd)"
+          fi
+
+          echo "Resolved XCODE_DIR=$XCODE_DIR"
+          # Restore POSIX execute bits on shell scripts & IL2CPP macOS host tools (stripped when exported on Windows)
+          find "$XCODE_DIR" -type f \( \
+            -name "*.sh" -o \
+            -name "MapFileParser" -o \
+            -name "il2cpp" -o \
+            -name "il2cpp-compile" -o \
+            -name "bee_backend" -o \
+            -name "UnityLinker" -o \
+            -name "UnityLinkerOld" -o \
+            -name "Analytics" -o \
+            -name "createdump" \
+          \) -exec chmod +x {} +
+          xattr -cr "$XCODE_DIR" 2>/dev/null || true
+
+          echo "xcode_dir=$XCODE_DIR" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$REL_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Run preflight verification on exported Xcode project
+        run: |
+          python3 ArcPracticeUnity/Tools/verify_ios_xcode_export.py "${{ steps.fetch_xcode.outputs.xcode_dir }}"
+
+      - name: Build unsigned arm64 iOS app bundle via xcodebuild
+        env:
+          XCODE_DIR: ${{ steps.fetch_xcode.outputs.xcode_dir }}
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -o pipefail
+          BUILD_OUT="$RUNNER_TEMP/unity-ios-build"
+          rm -rf "$BUILD_OUT"
+          mkdir -p "$BUILD_OUT"
+
+          xcodebuild build \
+            -project "$XCODE_DIR/Unity-iPhone.xcodeproj" \
+            -scheme Unity-iPhone \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$BUILD_OUT/DerivedData" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            ENABLE_BITCODE=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            | tee "$BUILD_OUT/xcodebuild-unity-ios.log"
+
+      - name: Verify compiled Info.plist, arm64 symbols, and package unsigned IPA
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+          BUILD_OUT="$RUNNER_TEMP/unity-ios-build"
+          PRODUCTS_DIR="$BUILD_OUT/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos"
+          APP_PATH=$(find "$PRODUCTS_DIR" -maxdepth 1 -name "*.app" -type d | head -n 1 || true)
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Compiled .app bundle not found under $PRODUCTS_DIR"
+            ls -la "$PRODUCTS_DIR" || true
+            exit 1
+          fi
+
+          APP_NAME="$(basename "$APP_PATH")"
+          APP_EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          echo "Found app bundle: $APP_PATH (executable: $APP_EXEC_NAME)"
+
+          echo "=== Verifying compiled Info.plist (iPadOS 16+ / Files / ProMotion / Landscape) ==="
+          plutil -p "$APP_PATH/Info.plist"
+          for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace UISupportsDocumentBrowser UIRequiresFullScreen UIStatusBarHidden CADisableMinimumFrameDurationOnPhone; do
+            val=$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_PATH/Info.plist" 2>/dev/null || echo "MISSING")
+            echo "  [Info.plist] $key = $val"
+            if [ "$val" != "true" ]; then
+              echo "ERROR: Expected $key = true in compiled Info.plist, got '$val'"
+              exit 1
+            fi
+          done
+
+          for okey in "UISupportedInterfaceOrientations" "UISupportedInterfaceOrientations~ipad"; do
+            ovals=$(/usr/libexec/PlistBuddy -c "Print :$okey" "$APP_PATH/Info.plist" 2>/dev/null || echo "MISSING")
+            echo "  [Info.plist] $okey = $ovals"
+            if [[ "$ovals" != *"UIInterfaceOrientationLandscapeLeft"* ]] || [[ "$ovals" != *"UIInterfaceOrientationLandscapeRight"* ]]; then
+              echo "ERROR: $okey must contain LandscapeLeft and LandscapeRight"
+              exit 1
+            fi
+            if [[ "$ovals" == *"Portrait"* ]]; then
+              echo "ERROR: $okey must not contain Portrait orientations"
+              exit 1
+            fi
+          done
+
+          echo "=== Verifying arm64 binaries & native plugins ==="
+          file "$APP_PATH/$APP_EXEC_NAME"
+          lipo -info "$APP_PATH/$APP_EXEC_NAME" | grep -q "arm64"
+
+          UFW_BIN="$APP_PATH/Frameworks/UnityFramework.framework/UnityFramework"
+          if [ ! -f "$UFW_BIN" ]; then
+            echo "ERROR: Embedded UnityFramework binary missing at $UFW_BIN"
+            exit 1
+          fi
+          file "$UFW_BIN"
+          lipo -info "$UFW_BIN" | grep -q "arm64"
+
+          for sym in arc_audio_render_ogg_to_float_wav arc_audio_extract_waveform_ogg arc_ios_pick_zip_file arc_ios_pick_folder arc_ios_pick_image_file; do
+            if nm -gU "$UFW_BIN" | grep -q "$sym"; then
+              echo "  [Symbol OK] $sym"
+            else
+              echo "ERROR: Required native symbol '$sym' not exported in UnityFramework!"
+              exit 1
+            fi
+          done
+
+          echo "=== Packaging unsigned Payload/${APP_NAME} -> ArcPractice-Unity-unsigned.ipa ==="
+          rm -rf "$BUILD_OUT/ipa_stage" "$BUILD_OUT/ArcPractice-Unity-unsigned.ipa"
+          mkdir -p "$BUILD_OUT/ipa_stage/Payload"
+          cp -R "$APP_PATH" "$BUILD_OUT/ipa_stage/Payload/$APP_NAME"
+
+          # Strip any stray code signature folders for clean TrollStore / sideload unsigned IPA
+          find "$BUILD_OUT/ipa_stage/Payload/$APP_NAME" -name "_CodeSignature" -type d -exec rm -rf {} +
+
+          (cd "$BUILD_OUT/ipa_stage" && zip -qry ../ArcPractice-Unity-unsigned.ipa Payload)
+          ls -lh "$BUILD_OUT/ArcPractice-Unity-unsigned.ipa"
+          shasum -a 256 "$BUILD_OUT/ArcPractice-Unity-unsigned.ipa" | tee "$BUILD_OUT/ArcPractice-Unity-unsigned.ipa.sha256"
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-ios-xcodebuild-log
+          path: ${{ runner.temp }}/unity-ios-build/xcodebuild-unity-ios.log
+          if-no-files-found: ignore
+
+      - name: Upload unsigned Unity iOS IPA artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcPractice-Unity-unsigned-ipa-${{ inputs.configuration || 'Release' }}
+          path: |
+            ${{ runner.temp }}/unity-ios-build/ArcPractice-Unity-unsigned.ipa
+            ${{ runner.temp }}/unity-ios-build/ArcPractice-Unity-unsigned.ipa.sha256
+          retention-days: 14
+
+      - name: Attach unsigned IPA to xcode-v* GitHub Release
+        if: success() && steps.fetch_xcode.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ steps.fetch_xcode.outputs.release_tag }}
+        run: |
+          gh release upload "$REL_TAG" \
+            "$RUNNER_TEMP/unity-ios-build/ArcPractice-Unity-unsigned.ipa" \
+            "$RUNNER_TEMP/unity-ios-build/ArcPractice-Unity-unsigned.ipa.sha256" \
+            --clobber

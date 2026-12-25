@@ -4,7 +4,9 @@
 *.mp4
 .DS_Store
 /*.aff
+/songlist
 - Absolute Nihil/
+- Final Verdict/
 - Rotaeno/
 ArcPractice/App/BundledSkinAssets/*
 !ArcPractice/App/BundledSkinAssets/.gitkeep
@@ -21,3 +23,35 @@ ArcPractice/build/
 DerivedData/
 xcuserdata/
 *.xcuserstate
+
+# Unity generated files (ArcPracticeUnity)
+ArcPracticeUnity/[Ll]ibrary/
+ArcPracticeUnity/[Tt]emp/
+ArcPracticeUnity/[Oo]bj/
+ArcPracticeUnity/[Bb]uild/
+ArcPracticeUnity/[Bb]uilds/
+ArcPracticeUnity/[Ll]ogs/
+ArcPracticeUnity/[Uu]ser[Ss]ettings/
+ArcPracticeUnity/[Mm]emoryCaptures/
+ArcPracticeUnity/[Rr]ecordings/
+ArcPracticeUnity/Assets/AssetStoreTools*
+ArcPracticeUnity/Assets/StreamingAssets/BundledSkinAssets/
+ArcPracticeUnity/Assets/StreamingAssets/BundledSkinAssets.meta
+ArcPracticeUnity/Assets/Resources/Fonts/
+ArcPracticeUnity/Assets/Resources/Fonts.meta
+ArcPracticeUnity/*.csproj
+ArcPracticeUnity/*.unityproj
+ArcPracticeUnity/*.sln
+ArcPracticeUnity/*.suo
+ArcPracticeUnity/*.tmp
+ArcPracticeUnity/*.user
+ArcPracticeUnity/*.userprefs
+ArcPracticeUnity/*.pidb
+ArcPracticeUnity/*.booproj
+ArcPracticeUnity/*.svd
+ArcPracticeUnity/*.pdb
+ArcPracticeUnity/*.mdb
+ArcPracticeUnity/*.opendb
+ArcPracticeUnity/*.VC.db
+ArcPracticeUnity/sysinfo.txt
+ArcPracticeUnity/crashlytics-build.properties

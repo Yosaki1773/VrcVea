@@ -1,0 +1,8 @@
+<linker>
+  <assembly fullname="ArcPractice.Runtime" preserve="all" />
+  <assembly fullname="Affdata.Core" preserve="all" />
+  <assembly fullname="System.IO.Compression" preserve="all" />
+  <assembly fullname="System.IO.Compression.FileSystem" preserve="all" />
+  <assembly fullname="UnityEngine.UI" preserve="all" />
+  <assembly fullname="Unity.InputSystem" preserve="all" />
+</linker>
