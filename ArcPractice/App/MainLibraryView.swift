@@ -14,7 +14,11 @@ public struct MainLibraryView: View {
 
     @State private var selectedPackFilter: String? = nil
     @State private var searchText: String = ""
-    @State private var isImportingZip = false
+    #if canImport(UIKit)
+    @State private var activePickerMode: DocumentPickMode?
+    #endif
+    @State private var isBusyImporting = false
+    @State private var busyMessage = "正在导入并校验谱面..."
     @State private var moveTargetSong: SongEntry?
     @State private var activePracticeTarget: PracticeLaunchTarget?
     @State private var alertMessage: String?
@@ -95,11 +99,22 @@ public struct MainLibraryView: View {
                     }
 
                     Menu {
+                        #if canImport(UIKit)
                         Button {
-                            isImportingZip = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                activePickerMode = .zipArchive
+                            }
                         } label: {
-                            Label("选择曲包文件夹或 ZIP", systemImage: "folder.badge.plus")
+                            Label("选择 ZIP 压缩包 (.zip)", systemImage: "doc.zipper")
                         }
+                        Button {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                activePickerMode = .folder
+                            }
+                        } label: {
+                            Label("选择曲包文件夹 (如 - Rotaeno)", systemImage: "folder.badge.plus")
+                        }
+                        #endif
                         Button {
                             scanSharedInbox()
                         } label: {
@@ -122,16 +137,32 @@ public struct MainLibraryView: View {
                     }
                 }
             }
-            .fileImporter(
-                isPresented: $isImportingZip,
-                allowedContentTypes: [.zip, .folder],
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    importExternalItems(urls)
-                case .failure(let err):
-                    alertMessage = err.localizedDescription
+            #if canImport(UIKit)
+            .sheet(item: $activePickerMode) { mode in
+                NativeDocumentPickerSheet(
+                    mode: mode,
+                    allowsMultipleSelection: true,
+                    onPick: { urls in
+                        activePickerMode = nil
+                        importExternalItems(urls, needsSecurityScope: mode == .folder)
+                    },
+                    onCancel: {
+                        activePickerMode = nil
+                    }
+                )
+            }
+            #endif
+            .overlay {
+                if isBusyImporting {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .scaleEffect(1.2)
+                        Text(busyMessage)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                    }
+                    .padding(24)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
             .sheet(item: $moveTargetSong) { song in
@@ -256,53 +287,80 @@ public struct MainLibraryView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(borderColor.opacity(0.65), lineWidth: 1))
     }
 
-    private func importExternalItems(_ urls: [URL]) {
-        var summaries: [String] = []
-        var errors: [String] = []
-        for url in urls {
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let report = try env.batchImporter.importExternalURL(
-                    url,
-                    fallbackPackID: selectedPackFilter
-                )
-                #if canImport(UIKit)
-                if report.didCreatePack,
-                   let createdPack = repository.packlist.packs.first(where: { $0.id == report.packID }) {
-                    _ = env.packCovers.resetToDefaultCover(for: createdPack)
+    private func importExternalItems(_ urls: [URL], needsSecurityScope: Bool) {
+        guard !urls.isEmpty else { return }
+        isBusyImporting = true
+        busyMessage = "正在解压并校验 \(urls.count) 个项目..."
+        let fallbackPack = selectedPackFilter
+        let importer = env.batchImporter
+        let repo = repository
+        #if canImport(UIKit)
+        let covers = env.packCovers
+        #endif
+
+        Task {
+            var summaries: [String] = []
+            var errors: [String] = []
+            for url in urls {
+                let accessed = needsSecurityScope ? url.startAccessingSecurityScopedResource() : false
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let report = try await Task.detached(priority: .userInitiated) {
+                        try importer.importExternalURL(url, fallbackPackID: fallbackPack)
+                    }.value
+                    #if canImport(UIKit)
+                    if report.didCreatePack,
+                       let createdPack = repo.packlist.packs.first(where: { $0.id == report.packID }) {
+                        _ = covers.resetToDefaultCover(for: createdPack)
+                    }
+                    #endif
+                    summaries.append("曲包「\(report.packDisplayName)」：导入 \(report.importedSongs.count) 曲 / \(report.totalAFFCount) 份谱面")
+                } catch {
+                    errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
-                #endif
-                summaries.append("曲包「\(report.packDisplayName)」：导入 \(report.importedSongs.count) 曲 / \(report.totalAFFCount) 份谱面")
-            } catch {
-                errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
             }
-        }
-        let combined = (summaries + errors).joined(separator: "\n")
-        if !combined.isEmpty {
-            alertMessage = combined
+            isBusyImporting = false
+            let combined = (summaries + errors).joined(separator: "\n")
+            if !combined.isEmpty {
+                alertMessage = combined
+            }
         }
     }
 
     private func scanSharedInbox() {
-        do {
-            let reports = try env.batchImporter.scanSharedInbox()
-            if reports.isEmpty {
-                alertMessage = "共享目录 Inbox 为空。请在「文件」App 中将曲包文件夹（如 - Rotaeno）或 .zip 放入 ArcPractice/ArcPracticeLibrary/Inbox 后重试。"
-                return
-            }
-            #if canImport(UIKit)
-            for report in reports where report.didCreatePack {
-                if let pack = repository.packlist.packs.first(where: { $0.id == report.packID }) {
-                    _ = env.packCovers.resetToDefaultCover(for: pack)
+        isBusyImporting = true
+        busyMessage = "正在扫描 Files 共享目录 (Inbox)..."
+        let importer = env.batchImporter
+        let extraInbox = env.sharedInboxDirectory
+        let repo = repository
+        #if canImport(UIKit)
+        let covers = env.packCovers
+        #endif
+
+        Task {
+            do {
+                let reports = try await Task.detached(priority: .userInitiated) {
+                    try importer.scanSharedInbox(additionalInboxDirectories: [extraInbox])
+                }.value
+                isBusyImporting = false
+                if reports.isEmpty {
+                    alertMessage = "共享目录 Inbox 为空。请在「文件」App（我的 iPad / ArcPractice / Inbox）放入曲包文件夹或 .zip 后重试。"
+                    return
                 }
+                #if canImport(UIKit)
+                for report in reports where report.didCreatePack {
+                    if let pack = repo.packlist.packs.first(where: { $0.id == report.packID }) {
+                        _ = covers.resetToDefaultCover(for: pack)
+                    }
+                }
+                #endif
+                let totalSongs = reports.reduce(0) { $0 + $1.importedSongs.count }
+                let totalAFFs = reports.reduce(0) { $0 + $1.totalAFFCount }
+                alertMessage = "扫描入库完成：共 \(reports.count) 个曲包，\(totalSongs) 首曲目，\(totalAFFs) 份谱面。"
+            } catch {
+                isBusyImporting = false
+                alertMessage = error.localizedDescription
             }
-            #endif
-            let totalSongs = reports.reduce(0) { $0 + $1.importedSongs.count }
-            let totalAFFs = reports.reduce(0) { $0 + $1.totalAFFCount }
-            alertMessage = "扫描入库完成：共 \(reports.count) 个曲包，\(totalSongs) 首曲目，\(totalAFFs) 份谱面。"
-        } catch {
-            alertMessage = error.localizedDescription
         }
     }
 

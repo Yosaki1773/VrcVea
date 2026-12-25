@@ -207,29 +207,36 @@ public final class LibraryRepository: ObservableObject {
     }
 
     /// Commits a batch import (multiple packs and songs) under one atomic undo snapshot so the entire
-    /// pack import can be rolled back in a single step.
+    /// pack import can be rolled back in a single step. Safe to invoke from background import tasks.
     public func applyBatchImport(
         packsToUpsert: [PackEntry],
         songsToUpsert: [SongEntry],
         createdPaths: [String],
         actionSummary: String
     ) throws {
-        captureUndo(summary: actionSummary, createdPaths: createdPaths)
-        for pack in packsToUpsert {
-            if let idx = packlist.packs.firstIndex(where: { $0.id == pack.id }) {
-                packlist.packs[idx] = pack
-            } else {
-                packlist.packs.append(pack)
+        let performCommit: () throws -> Void = {
+            self.captureUndo(summary: actionSummary, createdPaths: createdPaths)
+            for pack in packsToUpsert {
+                if let idx = self.packlist.packs.firstIndex(where: { $0.id == pack.id }) {
+                    self.packlist.packs[idx] = pack
+                } else {
+                    self.packlist.packs.append(pack)
+                }
             }
-        }
-        for song in songsToUpsert {
-            if let idx = songlist.songs.firstIndex(where: { $0.id == song.id }) {
-                songlist.songs[idx] = song
-            } else {
-                songlist.songs.append(song)
+            for song in songsToUpsert {
+                if let idx = self.songlist.songs.firstIndex(where: { $0.id == song.id }) {
+                    self.songlist.songs[idx] = song
+                } else {
+                    self.songlist.songs.append(song)
+                }
             }
+            try self.saveToDisk()
         }
-        try saveToDisk()
+        if Thread.isMainThread {
+            try performCommit()
+        } else {
+            try DispatchQueue.main.sync(execute: performCommit)
+        }
     }
 
     public func moveSong(id: String, toPack packID: String, toCategory categoryID: String? = nil) throws {

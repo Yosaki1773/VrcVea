@@ -46,17 +46,21 @@ def check_all_source_files(project_root: str):
         assert cleaned.count("{") == cleaned.count("}"), f"Unbalanced braces in {path}"
         assert cleaned.count("(") == cleaned.count(")"), f"Unbalanced parens in {path}"
 
-    # Verify Info.plist is valid XML & declares 120Hz ProMotion + File Sharing
+    # Verify Info.plist is valid XML & declares 120Hz ProMotion + File Sharing + iPadOS FullScreen
     plist_path = os.path.join(project_root, "App", "Info.plist")
     tree = ET.parse(plist_path)
     xml_text = open(plist_path, "r", encoding="utf-8").read()
     assert "CADisableMinimumFrameDurationOnPhone" in xml_text
     assert "UIFileSharingEnabled" in xml_text
+    assert "LSSupportsOpeningDocumentsInPlace" in xml_text
+    assert "UIRequiresFullScreen" in xml_text
 
-    # Verify project.yml references all 4 local packages
+    # Verify project.yml references all 4 local packages and uses INFOPLIST_FILE (not `info: path:`, which overwrites Info.plist!)
     yml_text = open(os.path.join(project_root, "project.yml"), "r", encoding="utf-8").read()
     for pkg in ("ChartCore", "AudioSyncEngine", "LibraryManager", "TrackRenderer", "ZIPFoundation"):
         assert pkg in yml_text, f"Missing {pkg} in project.yml"
+    assert "INFOPLIST_FILE: App/Info.plist" in yml_text, "project.yml must set INFOPLIST_FILE to preserve Info.plist"
+    assert "\n    info:\n" not in yml_text, "project.yml must NOT use `info: path:` without properties (XcodeGen overwrites Info.plist!)"
 
     # Verify CStbVorbis C bridge target exists and exports clean API
     vorbis_dir = os.path.join(project_root, "Packages", "AudioSyncEngine", "Sources", "CStbVorbis")

@@ -118,6 +118,7 @@ public struct SkinPackStatusSummary: Equatable, Sendable {
 /// to built-in procedural textures whenever no external assets are installed.
 public final class AssetSkinManager: ObservableObject {
     public let importedSkinDirectory: URL
+    public let sharedSkinDirectory: URL?
     public let bundledSkinDirectory: URL?
     public let extractor: ZipExtracting?
 
@@ -136,13 +137,18 @@ public final class AssetSkinManager: ObservableObject {
 
     public init(
         libraryRootDirectory: URL,
+        sharedSkinDirectory: URL? = nil,
         bundledSkinDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("BundledSkinAssets", isDirectory: true),
         extractor: ZipExtracting? = nil
     ) {
         self.importedSkinDirectory = libraryRootDirectory.appendingPathComponent("SkinAssets", isDirectory: true)
+        self.sharedSkinDirectory = sharedSkinDirectory
         self.bundledSkinDirectory = bundledSkinDirectory
         self.extractor = extractor
         try? fileManager.createDirectory(at: importedSkinDirectory, withIntermediateDirectories: true)
+        if let sharedSkinDirectory {
+            try? fileManager.createDirectory(at: sharedSkinDirectory, withIntermediateDirectories: true)
+        }
         refreshSkinStateAndRegisterFonts()
     }
 
@@ -398,16 +404,19 @@ public final class AssetSkinManager: ObservableObject {
 
         let hasSFX = (assetURL("audio/tap.wav") != nil && assetURL("audio/arc.wav") != nil)
         let activeDesc: String
-        if fileManager.fileExists(atPath: importedSkinDirectory.appendingPathComponent("img").path) {
+        if let shared = sharedSkinDirectory,
+           fileManager.fileExists(atPath: Self.locateAssetsContentRoot(inside: shared).appendingPathComponent("img").path) {
+            activeDesc = "已启用共享目录皮肤包 (Documents/SkinAssets)"
+        } else if fileManager.fileExists(atPath: Self.locateAssetsContentRoot(inside: importedSkinDirectory).appendingPathComponent("img").path) {
             activeDesc = "已启用导入外部皮肤包 (SkinAssets)"
         } else if let bundled = bundledSkinDirectory,
-                  fileManager.fileExists(atPath: bundled.appendingPathComponent("img").path) {
+                  fileManager.fileExists(atPath: Self.locateAssetsContentRoot(inside: bundled).appendingPathComponent("img").path) {
             activeDesc = "已启用内置打包皮肤包 (BundledSkinAssets)"
         } else {
             activeDesc = "内置程序化高清皮肤（可随时导入原版 assets）"
         }
 
-        statusSummary = SkinPackStatusSummary(
+        let summary = SkinPackStatusSummary(
             isExternalOrBundledSkinActive: foundTextures > 0,
             activeRootDescription: activeDesc,
             loadedTextureCount: foundTextures,
@@ -415,13 +424,27 @@ public final class AssetSkinManager: ObservableObject {
             loadedFontNames: registeredFontURLs.map { $0.deletingPathExtension().lastPathComponent }.sorted(),
             hasNativeTapAndArcSFX: hasSFX
         )
-        skinRevision += 1
+        if Thread.isMainThread {
+            self.statusSummary = summary
+            self.skinRevision += 1
+        } else {
+            DispatchQueue.main.sync {
+                self.statusSummary = summary
+                self.skinRevision += 1
+            }
+        }
     }
 
     // MARK: - Helpers
 
     private func activeSearchRoots() -> [URL] {
         var roots: [URL] = []
+        if let shared = sharedSkinDirectory {
+            let sharedResolved = Self.locateAssetsContentRoot(inside: shared)
+            if fileManager.fileExists(atPath: sharedResolved.appendingPathComponent("img").path) {
+                roots.append(sharedResolved)
+            }
+        }
         let importedResolved = Self.locateAssetsContentRoot(inside: importedSkinDirectory)
         if fileManager.fileExists(atPath: importedResolved.appendingPathComponent("img").path) {
             roots.append(importedResolved)

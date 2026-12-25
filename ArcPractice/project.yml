@@ -27,13 +27,14 @@ targets:
       - path: App
         excludes:
           - BundledSkinAssets
+          - Info.plist
       - path: App/BundledSkinAssets
         type: folder
         buildPhase: resources
-    info:
-      path: App/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: dev.arcpractice.app
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"

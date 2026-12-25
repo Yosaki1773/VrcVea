@@ -197,15 +197,30 @@ public struct BatchPackImporter {
         )
     }
 
-    /// Scans `Documents/ArcPracticeLibrary/Inbox/` (accessible via iOS Files App / Finder file sharing)
-    /// and batch-imports every folder or `.zip` archive found inside.
-    public func scanSharedInbox(overrideExistingMetadata: Bool = false) throws -> [BatchPackImportReport] {
-        let items = try visibleDirectoryContents(of: repository.inboxDirectory)
+    /// Scans shared Inbox directories (`Documents/Inbox/` and `Documents/ArcPracticeLibrary/Inbox/`)
+    /// accessible via iOS/iPadOS Files App / Finder file sharing and batch-imports every folder or `.zip` archive found inside.
+    public func scanSharedInbox(
+        additionalInboxDirectories: [URL] = [],
+        overrideExistingMetadata: Bool = false
+    ) throws -> [BatchPackImportReport] {
+        var dirsToScan: [URL] = []
+        var seenPaths = Set<String>()
+        for dir in additionalInboxDirectories + [repository.inboxDirectory] {
+            let stdPath = dir.standardizedFileURL.path
+            if !seenPaths.contains(stdPath), FileManager.default.fileExists(atPath: stdPath) {
+                seenPaths.insert(stdPath)
+                dirsToScan.append(dir)
+            }
+        }
+
         var reports: [BatchPackImportReport] = []
-        for item in items {
-            if isDirectory(item) || item.pathExtension.lowercased() == "zip" {
-                let report = try importExternalURL(item, overrideExistingMetadata: overrideExistingMetadata)
-                reports.append(report)
+        for dir in dirsToScan {
+            let items = try visibleDirectoryContents(of: dir)
+            for item in items {
+                if isDirectory(item) || item.pathExtension.lowercased() == "zip" {
+                    let report = try importExternalURL(item, overrideExistingMetadata: overrideExistingMetadata)
+                    reports.append(report)
+                }
             }
         }
         return reports

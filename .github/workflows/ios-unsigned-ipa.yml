@@ -86,6 +86,18 @@ jobs:
             exit 1
           fi
 
+          # Verify Info.plist was preserved intact (not overwritten by XcodeGen)
+          echo "=== Verifying compiled Info.plist ==="
+          plutil -p "$APP_PATH/Info.plist"
+          for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace UISupportsDocumentBrowser UIRequiresFullScreen CADisableMinimumFrameDurationOnPhone; do
+            val=$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_PATH/Info.plist" 2>/dev/null || echo "MISSING")
+            echo "  $key = $val"
+            if [ "$val" != "true" ]; then
+              echo "ERROR: Expected $key = true in compiled Info.plist, got '$val'"
+              exit 1
+            fi
+          done
+
           file "$APP_PATH/ArcPractice"
           rm -rf build/ipa_stage build/ArcPractice-unsigned.ipa
           mkdir -p build/ipa_stage/Payload
