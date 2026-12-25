@@ -1,0 +1,2 @@
+# Optional local skin pack directory (contents ignored by git except this placeholder).
+# Run `python ArcPractice/Tools/stage_local_assets.py` to populate locally for Xcode builds.

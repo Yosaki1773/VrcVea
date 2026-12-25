@@ -1,0 +1,1051 @@
+import Foundation
+import simd
+import ChartCore
+import AudioSyncEngine
+import LibraryManager
+
+#if canImport(MetalKit) && canImport(UIKit)
+import MetalKit
+import QuartzCore
+import UIKit
+
+private struct FrameUniforms {
+    var viewProjection: simd_float4x4
+    var timeSeconds: Float
+    var distortIntensity: Float
+    var debrisIntensity: Float
+    var redlinePulse: Float
+}
+
+private struct TrackVertex {
+    var position: SIMD3<Float>
+    var texCoord: SIMD2<Float>
+    var color: SIMD4<Float>
+}
+
+/// Multi-touch-enabled `MTKView` forwarding raw `UITouch` contacts to `MetalTrackRenderer` for 2.5D unprojection.
+public final class InteractiveMetalTrackView: MTKView {
+    public weak var touchRenderer: MetalTrackRenderer?
+    private var activeTouches: [ObjectIdentifier: (id: Int, touch: UITouch, isNew: Bool)] = [:]
+    private var nextTouchID: Int = 1
+
+    public override init(frame frameRect: CGRect, device: MTLDevice?) {
+        super.init(frame: frameRect, device: device)
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = false
+    }
+
+    public required init(coder: NSCoder) {
+        super.init(coder: coder)
+        isMultipleTouchEnabled = true
+    }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            let assigned = nextTouchID
+            nextTouchID += 1
+            activeTouches[key] = (assigned, t, true)
+        }
+        syncTouchesToRenderer()
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            if var entry = activeTouches[key] {
+                entry.isNew = false
+                activeTouches[key] = entry
+            }
+        }
+        syncTouchesToRenderer()
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            activeTouches.removeValue(forKey: ObjectIdentifier(t))
+        }
+        syncTouchesToRenderer()
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            activeTouches.removeValue(forKey: ObjectIdentifier(t))
+        }
+        syncTouchesToRenderer()
+    }
+
+    private func syncTouchesToRenderer() {
+        guard let touchRenderer else { return }
+        let w = max(1.0, Double(bounds.width))
+        let h = max(1.0, Double(bounds.height))
+        var raw: [(id: Int, normX: Double, normY: Double, isNew: Bool)] = []
+        raw.reserveCapacity(activeTouches.count)
+        for (key, value) in activeTouches {
+            let loc = value.touch.location(in: self)
+            raw.append((value.id, Double(loc.x) / w, Double(loc.y) / h, value.isNew))
+            if value.isNew {
+                var cleared = value
+                cleared.isNew = false
+                activeTouches[key] = cleared
+            }
+        }
+        touchRenderer.updateRawScreenTouches(raw)
+    }
+}
+
+/// Full multi-texture 120Hz Metal 2.5D gameplay renderer supporting authentic `assets` skins
+/// (Light / Conflict / Colorless tracks, BPM-scrolling `track.png`, `note.png`, `note_hold_hi.png`,
+/// `arc_body_hi.png`, `arc_cap.png`, 6-face `models/tap_l.png` 3D boxes, `4×4` `particle/note_*.png`
+/// hit explosions, `hit_pure/far/lost.png` badges, and procedural fallbacks).
+public final class MetalTrackRenderer: NSObject, MTKViewDelegate {
+    private let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let backgroundPipeline: MTLRenderPipelineState
+    private let texturedPipeline: MTLRenderPipelineState
+    private let solidPipeline: MTLRenderPipelineState
+    private let clampSampler: MTLSamplerState
+    private let repeatVSampler: MTLSamplerState
+
+    // Active loaded or procedural skin textures
+    private var backgroundTexture: MTLTexture
+    private var bgDarkenTexture: MTLTexture
+    private var debrisTexture: MTLTexture?
+
+    private var trackTexture: MTLTexture
+    private var extraLaneTexture: MTLTexture
+    private var criticalLineTexture: MTLTexture
+    private var criticalExtraTexture: MTLTexture
+    private var laneDividerTexture: MTLTexture
+    private var laneHitTexture: MTLTexture
+
+    private var tapNoteTexture: MTLTexture
+    private var holdTexture: MTLTexture
+    private var holdHighlightTexture: MTLTexture
+
+    private var arcBodyTexture: MTLTexture
+    private var arcBodyHighlightTexture: MTLTexture
+    private var arcCapTexture: MTLTexture
+    private var arcTapBoxTexture: MTLTexture
+    private var arcTapSfxBoxTexture: MTLTexture
+    private var airInputTexture: MTLTexture
+    private var heightIndicatorTexture: MTLTexture
+
+    private var hitParticleSheetTexture: MTLTexture
+    private var hitPureBadgeTexture: MTLTexture
+    private var hitFarBadgeTexture: MTLTexture
+    private var hitLostBadgeTexture: MTLTexture
+
+    public var transport: PracticeTransportController? {
+        didSet {
+            if let doc = transport?.document {
+                cachedConnections = TrackGeometry6K.buildSimultaneousConnections(from: doc)
+            } else {
+                cachedConnections = []
+            }
+        }
+    }
+    public var speedConfig: PlaybackSpeedConfig = PlaybackSpeedConfig()
+    public var isReplacementTrackActive: Bool = false
+    public var onFrameSampled: ((PracticeFrameOutput) -> Void)?
+
+    private var cachedConnections: [SimultaneousConnectionAnchor] = []
+    private var latestInverseVP: simd_float4x4 = matrix_identity_float4x4
+    private var latestSixKeyActive: Bool = false
+    private let unitZScale: Double = 0.085
+
+    public init?(mtkView: MTKView) {
+        guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else {
+            return nil
+        }
+        self.device = device
+        self.commandQueue = queue
+        mtkView.device = device
+        mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 1.0)
+        mtkView.preferredFramesPerSecond = 120
+
+        let library: MTLLibrary
+        if let bundleLib = try? device.makeDefaultLibrary(bundle: Bundle.module) {
+            library = bundleLib
+        } else if let defaultLib = device.makeDefaultLibrary() {
+            library = defaultLib
+        } else {
+            return nil
+        }
+
+        let vertexDesc = MTLVertexDescriptor()
+        vertexDesc.attributes[0].format = .float3
+        vertexDesc.attributes[0].offset = MemoryLayout<TrackVertex>.offset(of: \.position) ?? 0
+        vertexDesc.attributes[0].bufferIndex = 0
+        vertexDesc.attributes[1].format = .float2
+        vertexDesc.attributes[1].offset = MemoryLayout<TrackVertex>.offset(of: \.texCoord) ?? 16
+        vertexDesc.attributes[1].bufferIndex = 0
+        vertexDesc.attributes[2].format = .float4
+        vertexDesc.attributes[2].offset = MemoryLayout<TrackVertex>.offset(of: \.color) ?? 32
+        vertexDesc.attributes[2].bufferIndex = 0
+        vertexDesc.layouts[0].stride = MemoryLayout<TrackVertex>.stride
+
+        func makePipeline(vertex: String, fragment: String, useVertexDesc: Bool) throws -> MTLRenderPipelineState {
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = library.makeFunction(name: vertex)
+            desc.fragmentFunction = library.makeFunction(name: fragment)
+            if useVertexDesc { desc.vertexDescriptor = vertexDesc }
+            desc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
+            desc.colorAttachments[0].isBlendingEnabled = true
+            desc.colorAttachments[0].rgbBlendOperation = .add
+            desc.colorAttachments[0].alphaBlendOperation = .add
+            desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+            desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try device.makeRenderPipelineState(descriptor: desc)
+        }
+
+        guard let bgPipe = try? makePipeline(vertex: "backgroundVertex", fragment: "backgroundFragment", useVertexDesc: false),
+              let trkPipe = try? makePipeline(vertex: "trackVertex", fragment: "trackTexturedFragment", useVertexDesc: true),
+              let solPipe = try? makePipeline(vertex: "trackVertex", fragment: "solidColorFragment", useVertexDesc: true) else {
+            return nil
+        }
+
+        self.backgroundPipeline = bgPipe
+        self.texturedPipeline = trkPipe
+        self.solidPipeline = solPipe
+
+        let clampDesc = MTLSamplerDescriptor()
+        clampDesc.minFilter = .linear
+        clampDesc.magFilter = .linear
+        clampDesc.sAddressMode = .clampToEdge
+        clampDesc.tAddressMode = .clampToEdge
+
+        let repeatDesc = MTLSamplerDescriptor()
+        repeatDesc.minFilter = .linear
+        repeatDesc.magFilter = .linear
+        repeatDesc.sAddressMode = .clampToEdge
+        repeatDesc.tAddressMode = .repeat
+
+        guard let clampS = device.makeSamplerState(descriptor: clampDesc),
+              let repeatS = device.makeSamplerState(descriptor: repeatDesc),
+              let white = Self.makeSolidTexture(device: device, rgba: [255, 255, 255, 255]),
+              let transparentBlack = Self.makeSolidTexture(device: device, rgba: [0, 0, 0, 55]) else {
+            return nil
+        }
+        self.clampSampler = clampS
+        self.repeatVSampler = repeatS
+
+        // Seed procedural Light defaults before `applyGameplaySkin` is called
+        self.backgroundTexture = ProceduralSkinTextureGenerator.makeBackgroundTexture(device: device, side: .light) ?? white
+        self.bgDarkenTexture = transparentBlack
+        self.trackTexture = ProceduralSkinTextureGenerator.makeFourLaneTrackTexture(device: device, isDark: false) ?? white
+        self.extraLaneTexture = white
+        self.criticalLineTexture = white
+        self.criticalExtraTexture = white
+        self.laneDividerTexture = white
+        self.laneHitTexture = white
+        self.tapNoteTexture = ProceduralSkinTextureGenerator.makeTapNoteTexture(device: device, isDark: false) ?? white
+        self.holdTexture = ProceduralSkinTextureGenerator.makeHoldNoteTexture(device: device, isDark: false, highlighted: false) ?? white
+        self.holdHighlightTexture = ProceduralSkinTextureGenerator.makeHoldNoteTexture(device: device, isDark: false, highlighted: true) ?? white
+        self.arcBodyTexture = white
+        self.arcBodyHighlightTexture = white
+        self.arcCapTexture = ProceduralSkinTextureGenerator.makeArcCapTexture(device: device) ?? white
+        self.arcTapBoxTexture = ProceduralSkinTextureGenerator.makeArcTapBoxTexture(device: device, isDark: false) ?? white
+        self.arcTapSfxBoxTexture = self.arcTapBoxTexture
+        self.airInputTexture = white
+        self.heightIndicatorTexture = white
+        self.hitParticleSheetTexture = ProceduralSkinTextureGenerator.makeHitParticleSheet4x4(device: device, isDark: false) ?? white
+        self.hitPureBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "PURE", tint: .cyan) ?? white
+        self.hitFarBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "FAR", tint: .orange) ?? white
+        self.hitLostBadgeTexture = ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "LOST", tint: .systemPink) ?? white
+
+        super.init()
+        mtkView.delegate = self
+        if let interactive = mtkView as? InteractiveMetalTrackView {
+            interactive.touchRenderer = self
+        }
+    }
+
+    /// Loads all authentic `assets` textures resolved by `AssetSkinManager`, falling back per-slot to side-matched procedural textures.
+    public func applyGameplaySkin(_ skin: ResolvedGameplaySkin) {
+        let isDark = skin.side.isDarkTrackStyle
+        let white = Self.makeSolidTexture(device: device, rgba: [255, 255, 255, 255])!
+        let softVignette = Self.makeSolidTexture(device: device, rgba: [10, 10, 18, 85])!
+
+        self.isReplacementTrackActive = skin.isReplacementFourKeyTrack
+
+        self.backgroundTexture = Self.loadTexture(device: device, url: skin.backgroundURL)
+            ?? ProceduralSkinTextureGenerator.makeBackgroundTexture(device: device, side: skin.side)
+            ?? white
+        self.bgDarkenTexture = Self.loadTexture(device: device, url: skin.bgDarkenOverlayURL) ?? softVignette
+        self.debrisTexture = Self.loadTexture(device: device, url: skin.arcahvDebrisOverlayURL)
+
+        self.trackTexture = Self.loadTexture(device: device, url: skin.trackURL)
+            ?? ProceduralSkinTextureGenerator.makeFourLaneTrackTexture(device: device, isDark: isDark)
+            ?? white
+        self.extraLaneTexture = Self.loadTexture(device: device, url: skin.extraLaneURL) ?? white
+        self.criticalLineTexture = Self.loadTexture(device: device, url: skin.criticalLineURL) ?? white
+        self.criticalExtraTexture = Self.loadTexture(device: device, url: skin.criticalExtraURL) ?? self.criticalLineTexture
+        self.laneDividerTexture = Self.loadTexture(device: device, url: skin.laneDividerURL) ?? white
+        self.laneHitTexture = Self.loadTexture(device: device, url: skin.laneHitURL) ?? white
+
+        self.tapNoteTexture = Self.loadTexture(device: device, url: skin.tapNoteURL)
+            ?? ProceduralSkinTextureGenerator.makeTapNoteTexture(device: device, isDark: isDark)
+            ?? white
+        self.holdTexture = Self.loadTexture(device: device, url: skin.holdNoteURL)
+            ?? ProceduralSkinTextureGenerator.makeHoldNoteTexture(device: device, isDark: isDark, highlighted: false)
+            ?? white
+        self.holdHighlightTexture = Self.loadTexture(device: device, url: skin.holdNoteHighlightURL)
+            ?? ProceduralSkinTextureGenerator.makeHoldNoteTexture(device: device, isDark: isDark, highlighted: true)
+            ?? white
+
+        self.arcBodyTexture = Self.loadTexture(device: device, url: skin.arcBodyURL) ?? white
+        self.arcBodyHighlightTexture = Self.loadTexture(device: device, url: skin.arcBodyHighlightURL) ?? self.arcBodyTexture
+        self.arcCapTexture = Self.loadTexture(device: device, url: skin.arcCapURL)
+            ?? ProceduralSkinTextureGenerator.makeArcCapTexture(device: device)
+            ?? white
+        self.arcTapBoxTexture = Self.loadTexture(device: device, url: skin.arcTapBoxURL)
+            ?? ProceduralSkinTextureGenerator.makeArcTapBoxTexture(device: device, isDark: isDark)
+            ?? white
+        self.arcTapSfxBoxTexture = Self.loadTexture(device: device, url: skin.arcTapSfxBoxURL) ?? self.arcTapBoxTexture
+        self.airInputTexture = Self.loadTexture(device: device, url: skin.airInputLineURL) ?? white
+        self.heightIndicatorTexture = Self.loadTexture(device: device, url: skin.heightIndicatorURL) ?? white
+
+        self.hitParticleSheetTexture = Self.loadTexture(device: device, url: skin.hitParticleSheetURL)
+            ?? ProceduralSkinTextureGenerator.makeHitParticleSheet4x4(device: device, isDark: isDark)
+            ?? white
+        self.hitPureBadgeTexture = Self.loadTexture(device: device, url: skin.hitPureBadgeURL)
+            ?? ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "PURE", tint: .cyan)
+            ?? white
+        self.hitFarBadgeTexture = Self.loadTexture(device: device, url: skin.hitFarBadgeURL)
+            ?? ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "FAR", tint: .orange)
+            ?? white
+        self.hitLostBadgeTexture = Self.loadTexture(device: device, url: skin.hitLostBadgeURL)
+            ?? ProceduralSkinTextureGenerator.makeJudgmentBadgeTexture(device: device, text: "LOST", tint: .systemPink)
+            ?? white
+    }
+
+    public func updateRawScreenTouches(_ rawTouches: [(id: Int, normX: Double, normY: Double, isNew: Bool)]) {
+        guard let transport else { return }
+        let invVP = latestInverseVP
+        let is6K = latestSixKeyActive
+        let projected = rawTouches.map { t in
+            TrackGeometry6K.unprojectTouch(
+                touchID: t.id,
+                normX: t.normX,
+                normY: t.normY,
+                isNewTouchDown: t.isNew,
+                inverseViewProjection: invVP,
+                isSixKeyActive: is6K
+            )
+        }
+        transport.setTouchContacts(projected)
+    }
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    public func draw(in view: MTKView) {
+        guard let transport,
+              let drawable = view.currentDrawable,
+              let passDesc = view.currentRenderPassDescriptor,
+              let cmdBuffer = commandQueue.makeCommandBuffer(),
+              let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) else {
+            return
+        }
+
+        let hostSec = CACurrentMediaTime()
+        guard let frameOut = try? transport.tick(atHostTime: hostSec) else {
+            encoder.endEncoding()
+            cmdBuffer.commit()
+            return
+        }
+        onFrameSampled?(frameOut)
+
+        let snapshot = frameOut.visualSnapshot
+        let judgment = frameOut.judgment
+        let aspect = Float(max(1.0, view.drawableSize.width / max(1.0, view.drawableSize.height)))
+        let pose = TrackGeometry6K.effectiveCameraPose(from: snapshot)
+        let vp = TrackGeometry6K.makeViewProjection(pose: pose, aspect: aspect)
+        latestInverseVP = vp.inverse
+        latestSixKeyActive = snapshot.scene.enwidenLanesProgress > 0.35
+
+        var uniforms = FrameUniforms(
+            viewProjection: vp,
+            timeSeconds: Float(hostSec.truncatingRemainder(dividingBy: 3600.0)),
+            distortIntensity: Float(snapshot.scene.arcahvDistortIntensity),
+            debrisIntensity: Float(snapshot.scene.arcahvDebrisIntensity),
+            redlinePulse: Float(snapshot.scene.redlinePulseIntensity)
+        )
+
+        // 1. Background + bg_darken Vignette Pass
+        encoder.setRenderPipelineState(backgroundPipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(backgroundTexture, index: 0)
+        encoder.setFragmentTexture(bgDarkenTexture, index: 1)
+        encoder.setFragmentSamplerState(clampSampler, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+        // Switch to 3D textured pipeline for gameplay elements (uniforms bound to vertex buffer index 1)
+        encoder.setRenderPipelineState(texturedPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+
+        let baseNowFP = transport.timingEngine.floorPosition(at: snapshot.timeMs, timingGroupID: 0)
+        let zScale = Float(speedConfig.effectiveScrollSpeed * unitZScale)
+        let vScrollOffset = Float(baseNowFP) * zScale * 0.18
+
+        // 2. BPM-Scrolling 4K/6K Track Surface + Extra Lanes + Lane Dividers + Critical Line + Lane Hit Beams
+        drawTrackAndGuides(
+            encoder: encoder,
+            uniforms: &uniforms,
+            snapshot: snapshot,
+            judgment: judgment,
+            vScrollOffset: vScrollOffset
+        )
+
+        // 3. Multi-Texture Notes: Holds, Taps, 3D Arcs, ArcCaps, 6-Face 3D ArcTaps, Tie Lines & Hit Flipbooks
+        drawTexturedNotesAndEffects(
+            encoder: encoder,
+            uniforms: &uniforms,
+            transport: transport,
+            snapshot: snapshot,
+            judgment: judgment,
+            zScale: zScale
+        )
+
+        encoder.endEncoding()
+        cmdBuffer.present(drawable)
+        cmdBuffer.commit()
+    }
+
+    // MARK: - Track, Dividers, Critical Line & Lane Hit Pass
+
+    private func drawTrackAndGuides(
+        encoder: MTLRenderCommandEncoder,
+        uniforms: inout FrameUniforms,
+        snapshot: ChartVisualSnapshot,
+        judgment: JudgmentFrameResult,
+        vScrollOffset: Float
+    ) {
+        let trkAlpha = Float(snapshot.scene.trackAlpha)
+        guard trkAlpha > 0.001 else { return }
+        let enwidenP = Float(snapshot.scene.enwidenLanesProgress)
+
+        let trackQuads = TrackGeometry6K.buildTrackQuads(
+            enwidenLanesProgress: snapshot.scene.enwidenLanesProgress,
+            trackAlpha: snapshot.scene.trackAlpha,
+            isReplacementTrackActive: isReplacementTrackActive
+        )
+
+        let vNear = (TrackGeometry6K.trackNearZ * 0.18) + vScrollOffset
+        let vFar = (TrackGeometry6K.trackFarZ * 0.18) + vScrollOffset
+
+        var coreVerts: [TrackVertex] = []
+        var nativeExtraVerts: [TrackVertex] = []
+
+        for q in trackQuads {
+            let c = SIMD4<Float>(1, 1, 1, q.alpha)
+            let p0 = TrackVertex(position: [q.minX, 0, TrackGeometry6K.trackFarZ], texCoord: [q.minU, vFar], color: c)
+            let p1 = TrackVertex(position: [q.maxX, 0, TrackGeometry6K.trackFarZ], texCoord: [q.maxU, vFar], color: c)
+            let p2 = TrackVertex(position: [q.minX, 0, TrackGeometry6K.trackNearZ], texCoord: [q.minU, vNear], color: c)
+            let p3 = TrackVertex(position: [q.maxX, 0, TrackGeometry6K.trackNearZ], texCoord: [q.maxU, vNear], color: c)
+            if q.label.hasPrefix("native_ext_") {
+                nativeExtraVerts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+            } else {
+                coreVerts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+            }
+        }
+
+        drawBatch(encoder: encoder, verts: coreVerts, texture: trackTexture, sampler: repeatVSampler)
+        drawBatch(encoder: encoder, verts: nativeExtraVerts, texture: extraLaneTexture, sampler: repeatVSampler)
+
+        // Lane Dividers (`track_lane_divider.png`)
+        var divVerts: [TrackVertex] = []
+        for boundary in [-1.0, 0.0, 1.0] as [Float] {
+            appendTexturedFlatQuad(
+                to: &divVerts,
+                minX: boundary - 0.022, maxX: boundary + 0.022, y: 0.004,
+                zNear: TrackGeometry6K.trackNearZ, zFar: TrackGeometry6K.trackFarZ,
+                color: SIMD4<Float>(1, 1, 1, trkAlpha * 0.85)
+            )
+        }
+        if enwidenP > 0.01 {
+            for boundary in [-2.0, 2.0] as [Float] {
+                appendTexturedFlatQuad(
+                    to: &divVerts,
+                    minX: boundary - 0.025, maxX: boundary + 0.025, y: 0.004,
+                    zNear: TrackGeometry6K.trackNearZ, zFar: TrackGeometry6K.trackFarZ,
+                    color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP * 0.90)
+                )
+            }
+        }
+        drawBatch(encoder: encoder, verts: divVerts, texture: laneDividerTexture, sampler: clampSampler)
+
+        // Critical Judgment Line (`track_critical_line.png` + 6K `track_critical_extra_*.png`)
+        let coreHalfW = 2.0 * TrackGeometry6K.laneWidth
+        var critVerts: [TrackVertex] = []
+        appendTexturedFlatQuad(
+            to: &critVerts,
+            minX: -coreHalfW, maxX: coreHalfW, y: 0.012,
+            zNear: 0.08, zFar: -0.08,
+            color: SIMD4<Float>(1, 1, 1, trkAlpha)
+        )
+        drawBatch(encoder: encoder, verts: critVerts, texture: criticalLineTexture, sampler: clampSampler)
+
+        if enwidenP > 0.01 {
+            let extW = enwidenP * TrackGeometry6K.laneWidth
+            var critExtVerts: [TrackVertex] = []
+            appendTexturedFlatQuad(
+                to: &critExtVerts,
+                minX: -coreHalfW - extW, maxX: -coreHalfW, y: 0.012,
+                zNear: 0.08, zFar: -0.08,
+                color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP)
+            )
+            appendTexturedFlatQuad(
+                to: &critExtVerts,
+                minX: coreHalfW, maxX: coreHalfW + extW, y: 0.012,
+                zNear: 0.08, zFar: -0.08,
+                color: SIMD4<Float>(1, 1, 1, trkAlpha * enwidenP)
+            )
+            drawBatch(encoder: encoder, verts: critExtVerts, texture: criticalExtraTexture, sampler: clampSampler)
+        }
+
+        // Lane Hit Press Beams (`lane_hit.png`)
+        if !judgment.pressedLanes.isEmpty {
+            var hitBeamVerts: [TrackVertex] = []
+            for lane in judgment.pressedLanes {
+                let cx = TrackGeometry6K.laneCenterX(lane: lane)
+                appendTexturedFlatQuad(
+                    to: &hitBeamVerts,
+                    minX: cx - 0.48, maxX: cx + 0.48, y: 0.008,
+                    zNear: 0.20, zFar: -16.0,
+                    color: SIMD4<Float>(0.78, 0.94, 1.0, 0.42 * trkAlpha)
+                )
+            }
+            drawBatch(encoder: encoder, verts: hitBeamVerts, texture: laneHitTexture, sampler: clampSampler)
+        }
+
+        // Sky Input Line (`air_input.png`)
+        let skyHalfW = (1.38 + enwidenP * 0.65) * TrackGeometry6K.laneWidth
+        let skyLineY = TrackGeometry6K.skyBaseY + TrackGeometry6K.skyHeightScale * 0.52
+        var skyLineVerts: [TrackVertex] = []
+        appendVerticalQuad(
+            to: &skyLineVerts,
+            minX: -skyHalfW, maxX: skyHalfW,
+            minY: skyLineY - 0.025, maxY: skyLineY + 0.025,
+            z: 0.0,
+            color: SIMD4<Float>(1, 1, 1, 0.55 * trkAlpha)
+        )
+        drawBatch(encoder: encoder, verts: skyLineVerts, texture: airInputTexture, sampler: clampSampler)
+    }
+
+    // MARK: - Multi-Texture Notes, 3D Arcs, 6-Face ArcTaps & 4x4 Hit Flipbooks
+
+    private func drawTexturedNotesAndEffects(
+        encoder: MTLRenderCommandEncoder,
+        uniforms: inout FrameUniforms,
+        transport: PracticeTransportController,
+        snapshot: ChartVisualSnapshot,
+        judgment: JudgmentFrameResult,
+        zScale: Float
+    ) {
+        let nowMs = snapshot.timeMs
+        let hidden = snapshot.scene.hiddenTimingGroupIDs
+        let trkAlpha = Float(snapshot.scene.trackAlpha)
+        let zMin = TrackGeometry6K.trackFarZ
+        let zMax: Float = 2.0
+
+        var holdNormalVerts: [TrackVertex] = []
+        var holdHiVerts: [TrackVertex] = []
+        var tapVerts: [TrackVertex] = []
+        var arcBodyVerts: [TrackVertex] = []
+        var arcBodyHiVerts: [TrackVertex] = []
+        var arcCapVerts: [TrackVertex] = []
+        var heightStemVerts: [TrackVertex] = []
+        var arcTapBoxVerts: [TrackVertex] = []
+        var arcTapSfxBoxVerts: [TrackVertex] = []
+        var solidAuxVerts: [TrackVertex] = [] // Arc shadows & simultaneous tie lines
+
+        var globalTapCounter = 0
+        var globalHoldCounter = 0
+        var globalArcCounter = 0
+
+        for group in transport.document.timingGroups {
+            let isNoInput = group.attributes.noInput
+            let isGroupHidden = hidden.contains(group.id)
+            let groupTapStart = globalTapCounter
+            let groupHoldStart = globalHoldCounter
+            let groupArcStart = globalArcCounter
+
+            if !isNoInput {
+                globalTapCounter += group.taps.count
+                globalHoldCounter += group.holds.count
+                globalArcCounter += group.arcs.count
+            }
+            if isGroupHidden { continue }
+            guard let integrator = transport.timingEngine.integrator(for: group.id) else { continue }
+
+            let nowFP = integrator.floorPosition(at: nowMs)
+            let slopeX = Float(tan((group.attributes.angleX ?? 0.0) * .pi / 180.0)) * 0.12
+            let slopeY = Float(tan((group.attributes.angleY ?? 0.0) * .pi / 180.0)) * 0.12
+
+            func zForTime(_ tMs: Double) -> Float {
+                let fp = integrator.floorPosition(at: tMs)
+                return -Float(fp - nowFP) * zScale
+            }
+
+            // 1. Textured Holds (`note_hold` vs `note_hold_hi`)
+            for (localIdx, hold) in group.holds.enumerated() {
+                let gIdx = groupHoldStart + localIdx
+                let z1 = zForTime(Double(hold.startTimeMs))
+                let z2 = zForTime(Double(hold.endTimeMs))
+                let near = min(max(z1, z2), zMax)
+                let far = max(min(z1, z2), zMin)
+                if near < zMin || far > zMax { continue }
+                let isHeld = !isNoInput && (judgment.holdActiveStates[gIdx] ?? false)
+                let clippedNear = isHeld ? min(near, 0.0) : near
+                if clippedNear <= far { continue }
+
+                let cx = TrackGeometry6K.laneCenterX(lane: hold.lane) + clippedNear * slopeX
+                let alpha: Float = group.attributes.fadingHolds
+                    ? max(0.25, min(0.96, 1.0 - abs(clippedNear) / 36.0))
+                    : 0.96
+                if isHeld {
+                    appendTexturedFlatQuad(
+                        to: &holdHiVerts,
+                        minX: cx - 0.43, maxX: cx + 0.43, y: 0.016,
+                        zNear: clippedNear, zFar: far,
+                        color: SIMD4<Float>(1, 1, 1, alpha)
+                    )
+                } else {
+                    appendTexturedFlatQuad(
+                        to: &holdNormalVerts,
+                        minX: cx - 0.43, maxX: cx + 0.43, y: 0.016,
+                        zNear: clippedNear, zFar: far,
+                        color: SIMD4<Float>(1, 1, 1, alpha * 0.88)
+                    )
+                }
+            }
+
+            // 2. Textured Ground Taps (`note.png` / `note_dark.png`, 247×64 aspect ratio)
+            for (localIdx, tap) in group.taps.enumerated() {
+                let gIdx = groupTapStart + localIdx
+                if !isNoInput && judgment.consumedTapIndices.contains(gIdx) { continue }
+                let z = zForTime(Double(tap.timeMs))
+                if z < zMin || z > zMax { continue }
+                let cx = TrackGeometry6K.laneCenterX(lane: tap.lane) + z * slopeX
+                appendTexturedFlatQuad(
+                    to: &tapVerts,
+                    minX: cx - 0.45, maxX: cx + 0.45, y: 0.028 + z * slopeY,
+                    zNear: z + 0.18, zFar: z - 0.18,
+                    color: SIMD4<Float>(1, 1, 1, 0.98)
+                )
+            }
+
+            // 3. Playable & Void Arcs (`arc_body` / `arc_body_hi`, `arc_cap`, `height_indicator`, 6-face `tap_l.obj` ArcTaps)
+            for (localArcIdx, arc) in group.arcs.enumerated() {
+                let gArcIdx = groupArcStart + localArcIdx
+                let zStart = zForTime(Double(arc.startTimeMs))
+                let zEnd = zForTime(Double(arc.endTimeMs))
+                if max(zStart, zEnd) < zMin || min(zStart, zEnd) > zMax { continue }
+
+                let trackState: ArcTrackingVisualState = isNoInput
+                    ? .idle
+                    : (judgment.arcVisualStates[gArcIdx] ?? .idle)
+                let color = TrackGeometry6K.arcColorRGBA(arc.color, isVoid: arc.isVoid, trackingState: trackState)
+                let segments = arc.isZeroLength ? 1 : max(2, min(18, (arc.endTimeMs - arc.startTimeMs) / 55))
+
+                // Height indicator vertical stem (`height_indicator.png`)
+                if !arc.isVoid && !arc.isZeroLength && zStart >= zMin && zStart <= 0.05 && arc.startY > 0.05 {
+                    let startW = TrackGeometry6K.arcWorldXY(affX: arc.startX, affY: arc.startY)
+                    appendVerticalQuad(
+                        to: &heightStemVerts,
+                        minX: startW.x - 0.022, maxX: startW.x + 0.022,
+                        minY: 0.02, maxY: startW.y,
+                        z: zStart,
+                        color: SIMD4<Float>(color.x, color.y, color.z, 0.72)
+                    )
+                }
+
+                // Active `arc_cap.png` glowing contact disc at judgment plane `z = 0`
+                if !arc.isVoid && !arc.isZeroLength && Double(arc.startTimeMs) <= nowMs && nowMs <= Double(arc.endTimeMs) {
+                    let capPos = arc.position(at: nowMs)
+                    let capW = TrackGeometry6K.arcWorldXY(affX: capPos.x, affY: capPos.y)
+                    let capRadius: Float = (trackState == .active) ? 0.30 : 0.22
+                    appendVerticalQuad(
+                        to: &arcCapVerts,
+                        minX: capW.x - capRadius, maxX: capW.x + capRadius,
+                        minY: capW.y - capRadius, maxY: capW.y + capRadius,
+                        z: 0.015,
+                        color: SIMD4<Float>(min(1, color.x + 0.2), min(1, color.y + 0.2), min(1, color.z + 0.2), 0.94)
+                    )
+                }
+
+                for s in 0..<segments {
+                    let p0 = Double(s) / Double(segments)
+                    let p1 = Double(s + 1) / Double(segments)
+                    let t0 = Double(arc.startTimeMs) + Double(arc.endTimeMs - arc.startTimeMs) * p0
+                    let t1 = Double(arc.startTimeMs) + Double(arc.endTimeMs - arc.startTimeMs) * p1
+                    let segZ0 = zForTime(t0)
+                    let segZ1 = zForTime(t1)
+                    if max(segZ0, segZ1) < zMin || min(segZ0, segZ1) > zMax { continue }
+
+                    let pos0 = arc.position(at: t0)
+                    let pos1 = arc.position(at: t1)
+                    let w0 = TrackGeometry6K.arcWorldXY(affX: pos0.x, affY: pos0.y)
+                    let w1 = TrackGeometry6K.arcWorldXY(affX: pos1.x, affY: pos1.y)
+
+                    if arc.isVoid {
+                        appendRibbonSegment(
+                            to: &solidAuxVerts,
+                            a: SIMD3<Float>(w0.x, w0.y, segZ0),
+                            b: SIMD3<Float>(w1.x, w1.y, segZ1),
+                            halfWidth: 0.032,
+                            color: color
+                        )
+                    } else {
+                        // Ground shadow ribbon projected onto y = 0.008
+                        appendRibbonSegment(
+                            to: &solidAuxVerts,
+                            a: SIMD3<Float>(w0.x, 0.008, segZ0),
+                            b: SIMD3<Float>(w1.x, 0.008, segZ1),
+                            halfWidth: 0.16,
+                            color: SIMD4<Float>(0.04, 0.05, 0.09, 0.44 * trkAlpha)
+                        )
+                        // 3D Prism Arc textured with `arc_body_hi` when active or `arc_body` otherwise
+                        if trackState == .active {
+                            appendPrismArcSegment(
+                                to: &arcBodyHiVerts,
+                                a: SIMD3<Float>(w0.x, w0.y, segZ0),
+                                b: SIMD3<Float>(w1.x, w1.y, segZ1),
+                                halfWidth: 0.19,
+                                height: 0.135,
+                                color: color
+                            )
+                        } else {
+                            appendPrismArcSegment(
+                                to: &arcBodyVerts,
+                                a: SIMD3<Float>(w0.x, w0.y, segZ0),
+                                b: SIMD3<Float>(w1.x, w1.y, segZ1),
+                                halfWidth: 0.18,
+                                height: 0.13,
+                                color: color
+                            )
+                        }
+                    }
+                }
+
+                // 6-Face Textured 3D Box ArcTaps (`models/tap_l.obj` UV layout)
+                let hasCustomSfx = arc.hitSound.lowercased() != "none" && !arc.hitSound.isEmpty
+                for (subIdx, at) in arc.arcTaps.enumerated() {
+                    let key = (Int64(gArcIdx) << 20) | Int64(subIdx)
+                    if !isNoInput && judgment.consumedArcTapKeys.contains(key) { continue }
+                    let z = zForTime(Double(at.timeMs))
+                    if z < zMin || z > zMax { continue }
+                    let pos = arc.position(at: Double(at.timeMs))
+                    let w = TrackGeometry6K.arcWorldXY(affX: pos.x, affY: pos.y)
+                    if hasCustomSfx {
+                        appendSixFaceArcTapCube(to: &arcTapSfxBoxVerts, center: SIMD3<Float>(w.x, w.y, z))
+                    } else {
+                        appendSixFaceArcTapCube(to: &arcTapBoxVerts, center: SIMD3<Float>(w.x, w.y, z))
+                    }
+                }
+            }
+        }
+
+        // Simultaneous Double-Hit Tie Lines (双押 / 天地连线)
+        for conn in cachedConnections where !hidden.contains(conn.timingGroupID) {
+            guard let integrator = transport.timingEngine.integrator(for: conn.timingGroupID) else { continue }
+            let nowFP = integrator.floorPosition(at: nowMs)
+            let z = -Float(integrator.floorPosition(at: Double(conn.timeMs)) - nowFP) * zScale
+            if z < zMin || z > 0.15 { continue }
+            appendLine3D(
+                to: &solidAuxVerts,
+                a: SIMD3<Float>(conn.worldAX, conn.worldAY, z),
+                b: SIMD3<Float>(conn.worldBX, conn.worldBY, z),
+                thickness: 0.024,
+                color: SIMD4<Float>(0.92, 0.96, 1.0, 0.78)
+            )
+        }
+
+        // Draw Solid Shadows & Tie Lines
+        if !solidAuxVerts.isEmpty {
+            encoder.setRenderPipelineState(solidPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            submitVertices(encoder: encoder, verts: solidAuxVerts)
+            encoder.setRenderPipelineState(texturedPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        }
+
+        // Draw Textured Batches in Back-to-Front Layer Order
+        drawBatch(encoder: encoder, verts: holdNormalVerts, texture: holdTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: holdHiVerts, texture: holdHighlightTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: tapVerts, texture: tapNoteTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: heightStemVerts, texture: heightIndicatorTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcBodyVerts, texture: arcBodyTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcBodyHiVerts, texture: arcBodyHighlightTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcTapBoxVerts, texture: arcTapBoxTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcTapSfxBoxVerts, texture: arcTapSfxBoxTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: arcCapVerts, texture: arcCapTexture, sampler: clampSampler)
+
+        // 4. 16-Frame (`4 × 4`) Hit Particle Flipbook (`particle/note_*.png`) + Floating `PURE / FAR / LOST` Badges
+        var particleVerts: [TrackVertex] = []
+        var pureBadgeVerts: [TrackVertex] = []
+        var farBadgeVerts: [TrackVertex] = []
+        var lostBadgeVerts: [TrackVertex] = []
+
+        for fx in judgment.activeHitEffects {
+            let ageMs = Float(max(0.0, nowMs - fx.spawnChartTimeMs))
+            let p = min(1.0, ageMs / 280.0)
+            let fade = max(0.0, 1.0 - p)
+            let wx = Float(fx.worldX)
+            let wy = Float(fx.worldY)
+
+            if fx.grade != .lost {
+                let frameIdx = min(15, max(0, Int(p * 16.0)))
+                let col = Float(frameIdx % 4)
+                let row = Float(frameIdx / 4)
+                let u0 = col * 0.25
+                let u1 = u0 + 0.25
+                let v0 = row * 0.25
+                let v1 = v0 + 0.25
+                let burstHalf: Float = fx.grade == .shinyPure ? 0.92 : 0.78
+                let tint: SIMD4<Float> = (fx.grade == .far)
+                    ? SIMD4<Float>(1.0, 0.78, 0.32, fade)
+                    : SIMD4<Float>(1.0, 1.0, 1.0, fade)
+                appendVerticalQuadUV(
+                    to: &particleVerts,
+                    minX: wx - burstHalf, maxX: wx + burstHalf,
+                    minY: wy - burstHalf, maxY: wy + burstHalf,
+                    z: 0.04,
+                    u0: u0, v0: v0, u1: u1, v1: v1,
+                    color: tint
+                )
+            }
+
+            // Floating Judgment Word Badge (`hit_pure.png` / `hit_far.png` / `hit_lost.png`)
+            let floatY = wy + 0.42 + p * 0.24
+            let badgeW: Float = 0.36
+            let badgeH: Float = 0.22
+            let badgeAlpha = min(1.0, fade * 1.25)
+            switch fx.grade {
+            case .shinyPure, .pure:
+                appendVerticalQuad(
+                    to: &pureBadgeVerts,
+                    minX: wx - badgeW, maxX: wx + badgeW,
+                    minY: floatY - badgeH, maxY: floatY + badgeH,
+                    z: 0.06,
+                    color: SIMD4<Float>(1, 1, 1, badgeAlpha)
+                )
+            case .far:
+                appendVerticalQuad(
+                    to: &farBadgeVerts,
+                    minX: wx - badgeW, maxX: wx + badgeW,
+                    minY: floatY - badgeH, maxY: floatY + badgeH,
+                    z: 0.06,
+                    color: SIMD4<Float>(1, 1, 1, badgeAlpha)
+                )
+            case .lost:
+                appendVerticalQuad(
+                    to: &lostBadgeVerts,
+                    minX: wx - badgeW, maxX: wx + badgeW,
+                    minY: floatY - badgeH, maxY: floatY + badgeH,
+                    z: 0.06,
+                    color: SIMD4<Float>(1, 1, 1, badgeAlpha)
+                )
+            }
+        }
+
+        drawBatch(encoder: encoder, verts: particleVerts, texture: hitParticleSheetTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: pureBadgeVerts, texture: hitPureBadgeTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: farBadgeVerts, texture: hitFarBadgeTexture, sampler: clampSampler)
+        drawBatch(encoder: encoder, verts: lostBadgeVerts, texture: hitLostBadgeTexture, sampler: clampSampler)
+
+        // 5. `arcahv-debris.png` screen overlay or procedural debris when `debrisIntensity > 0`
+        let debris = Float(snapshot.scene.arcahvDebrisIntensity)
+        if debris > 0.01, let debTex = debrisTexture {
+            var debVerts: [TrackVertex] = []
+            appendVerticalQuad(
+                to: &debVerts,
+                minX: -4.2, maxX: 4.2,
+                minY: -0.5, maxY: 4.2,
+                z: -3.0,
+                color: SIMD4<Float>(1, 1, 1, debris * 0.80)
+            )
+            drawBatch(encoder: encoder, verts: debVerts, texture: debTex, sampler: clampSampler)
+        }
+    }
+
+    // MARK: - Batch Draw & Geometry Helpers
+
+    private func drawBatch(
+        encoder: MTLRenderCommandEncoder,
+        verts: [TrackVertex],
+        texture: MTLTexture,
+        sampler: MTLSamplerState
+    ) {
+        guard !verts.isEmpty else { return }
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.setFragmentSamplerState(sampler, index: 0)
+        submitVertices(encoder: encoder, verts: verts)
+    }
+
+    /// Submits triangle vertices safely: uses inline `setVertexBytes` when <= 4 KB,
+    /// and a shared `MTLBuffer` for larger batches to avoid Metal's 4096-byte inline validation limit.
+    private func submitVertices(encoder: MTLRenderCommandEncoder, verts: [TrackVertex]) {
+        guard !verts.isEmpty else { return }
+        let byteLength = verts.count * MemoryLayout<TrackVertex>.stride
+        if byteLength <= 4096 {
+            verts.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    encoder.setVertexBytes(base, length: byteLength, index: 0)
+                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: verts.count)
+                }
+            }
+        } else {
+            verts.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress,
+                      let mtlBuf = device.makeBuffer(bytes: base, length: byteLength, options: .storageModeShared) else {
+                    return
+                }
+                encoder.setVertexBuffer(mtlBuf, offset: 0, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: verts.count)
+            }
+        }
+    }
+
+    private func appendTexturedFlatQuad(
+        to verts: inout [TrackVertex],
+        minX: Float, maxX: Float, y: Float,
+        zNear: Float, zFar: Float,
+        color: SIMD4<Float>
+    ) {
+        let p0 = TrackVertex(position: [minX, y, zFar], texCoord: [0, 0], color: color)
+        let p1 = TrackVertex(position: [maxX, y, zFar], texCoord: [1, 0], color: color)
+        let p2 = TrackVertex(position: [minX, y, zNear], texCoord: [0, 1], color: color)
+        let p3 = TrackVertex(position: [maxX, y, zNear], texCoord: [1, 1], color: color)
+        verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+    }
+
+    private func appendVerticalQuad(
+        to verts: inout [TrackVertex],
+        minX: Float, maxX: Float,
+        minY: Float, maxY: Float,
+        z: Float,
+        color: SIMD4<Float>
+    ) {
+        appendVerticalQuadUV(
+            to: &verts,
+            minX: minX, maxX: maxX, minY: minY, maxY: maxY, z: z,
+            u0: 0, v0: 1, u1: 1, v1: 0,
+            color: color
+        )
+    }
+
+    private func appendVerticalQuadUV(
+        to verts: inout [TrackVertex],
+        minX: Float, maxX: Float,
+        minY: Float, maxY: Float,
+        z: Float,
+        u0: Float, v0: Float, u1: Float, v1: Float,
+        color: SIMD4<Float>
+    ) {
+        let p0 = TrackVertex(position: [minX, minY, z], texCoord: [u0, v0], color: color)
+        let p1 = TrackVertex(position: [maxX, minY, z], texCoord: [u1, v0], color: color)
+        let p2 = TrackVertex(position: [minX, maxY, z], texCoord: [u0, v1], color: color)
+        let p3 = TrackVertex(position: [maxX, maxY, z], texCoord: [u1, v1], color: color)
+        verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+    }
+
+    private func appendRibbonSegment(
+        to verts: inout [TrackVertex],
+        a: SIMD3<Float>, b: SIMD3<Float>,
+        halfWidth: Float,
+        color: SIMD4<Float>
+    ) {
+        let aL = TrackVertex(position: [a.x - halfWidth, a.y, a.z], texCoord: [0, 0], color: color)
+        let aR = TrackVertex(position: [a.x + halfWidth, a.y, a.z], texCoord: [1, 0], color: color)
+        let bL = TrackVertex(position: [b.x - halfWidth, b.y, b.z], texCoord: [0, 1], color: color)
+        let bR = TrackVertex(position: [b.x + halfWidth, b.y, b.z], texCoord: [1, 1], color: color)
+        verts.append(contentsOf: [aL, aR, bL, bL, aR, bR])
+    }
+
+    private func appendPrismArcSegment(
+        to verts: inout [TrackVertex],
+        a: SIMD3<Float>, b: SIMD3<Float>,
+        halfWidth: Float, height: Float,
+        color: SIMD4<Float>
+    ) {
+        let ridgeColor = SIMD4<Float>(min(1.0, color.x + 0.16), min(1.0, color.y + 0.16), min(1.0, color.z + 0.16), color.w)
+        let sideColor = SIMD4<Float>(color.x * 0.85, color.y * 0.85, color.z * 0.85, color.w * 0.90)
+
+        let aTop = TrackVertex(position: [a.x, a.y + height, a.z], texCoord: [0.5, 0], color: ridgeColor)
+        let bTop = TrackVertex(position: [b.x, b.y + height, b.z], texCoord: [0.5, 1], color: ridgeColor)
+        let aL = TrackVertex(position: [a.x - halfWidth, a.y - height * 0.3, a.z], texCoord: [0, 0], color: sideColor)
+        let bL = TrackVertex(position: [b.x - halfWidth, b.y - height * 0.3, b.z], texCoord: [0, 1], color: sideColor)
+        let aR = TrackVertex(position: [a.x + halfWidth, a.y - height * 0.3, a.z], texCoord: [1, 0], color: sideColor)
+        let bR = TrackVertex(position: [b.x + halfWidth, b.y - height * 0.3, b.z], texCoord: [1, 1], color: sideColor)
+
+        verts.append(contentsOf: [aL, aTop, bL, bL, aTop, bTop])
+        verts.append(contentsOf: [aTop, aR, bTop, bTop, aR, bR])
+    }
+
+    /// Full 6-face textured 3D box matching `models/tap_l.obj` / `tap_d.obj` unit-cube `[0,1]` per-face UVs.
+    private func appendSixFaceArcTapCube(to verts: inout [TrackVertex], center: SIMD3<Float>) {
+        let hw: Float = 0.42
+        let hh: Float = 0.072
+        let hd: Float = 0.16
+        let topTint = SIMD4<Float>(1.0, 1.0, 1.0, 0.98)
+        let frontTint = SIMD4<Float>(0.88, 0.92, 0.98, 0.98)
+        let sideTint = SIMD4<Float>(0.76, 0.80, 0.88, 0.96)
+
+        // Top & Bottom
+        appendTexturedFlatQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, y: center.y + hh, zNear: center.z + hd, zFar: center.z - hd, color: topTint)
+        appendTexturedFlatQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, y: center.y - hh, zNear: center.z - hd, zFar: center.z + hd, color: sideTint)
+        // Front & Back
+        appendVerticalQuad(to: &verts, minX: center.x - hw, maxX: center.x + hw, minY: center.y - hh, maxY: center.y + hh, z: center.z + hd, color: frontTint)
+        appendVerticalQuad(to: &verts, minX: center.x + hw, maxX: center.x - hw, minY: center.y - hh, maxY: center.y + hh, z: center.z - hd, color: sideTint)
+        // Left & Right sides
+        let l0 = TrackVertex(position: [center.x - hw, center.y - hh, center.z - hd], texCoord: [0, 1], color: sideTint)
+        let l1 = TrackVertex(position: [center.x - hw, center.y - hh, center.z + hd], texCoord: [1, 1], color: sideTint)
+        let l2 = TrackVertex(position: [center.x - hw, center.y + hh, center.z - hd], texCoord: [0, 0], color: sideTint)
+        let l3 = TrackVertex(position: [center.x - hw, center.y + hh, center.z + hd], texCoord: [1, 0], color: sideTint)
+        verts.append(contentsOf: [l0, l1, l2, l2, l1, l3])
+
+        let r0 = TrackVertex(position: [center.x + hw, center.y - hh, center.z + hd], texCoord: [0, 1], color: sideTint)
+        let r1 = TrackVertex(position: [center.x + hw, center.y - hh, center.z - hd], texCoord: [1, 1], color: sideTint)
+        let r2 = TrackVertex(position: [center.x + hw, center.y + hh, center.z + hd], texCoord: [0, 0], color: sideTint)
+        let r3 = TrackVertex(position: [center.x + hw, center.y + hh, center.z - hd], texCoord: [1, 0], color: sideTint)
+        verts.append(contentsOf: [r0, r1, r2, r2, r1, r3])
+    }
+
+    private func appendLine3D(
+        to verts: inout [TrackVertex],
+        a: SIMD3<Float>, b: SIMD3<Float>,
+        thickness: Float,
+        color: SIMD4<Float>
+    ) {
+        let delta = b - a
+        let len = simd_length(SIMD2<Float>(delta.x, delta.y))
+        guard len > 1e-4 else { return }
+        let nx = (-delta.y / len) * thickness
+        let ny = (delta.x / len) * thickness
+        let p0 = TrackVertex(position: [a.x - nx, a.y - ny, a.z], texCoord: [0, 0], color: color)
+        let p1 = TrackVertex(position: [a.x + nx, a.y + ny, a.z], texCoord: [1, 0], color: color)
+        let p2 = TrackVertex(position: [b.x - nx, b.y - ny, b.z], texCoord: [0, 1], color: color)
+        let p3 = TrackVertex(position: [b.x + nx, b.y + ny, b.z], texCoord: [1, 1], color: color)
+        verts.append(contentsOf: [p0, p1, p2, p2, p1, p3])
+    }
+
+    private static func loadTexture(device: MTLDevice, url: URL?) -> MTLTexture? {
+        guard let url else { return nil }
+        let loader = MTKTextureLoader(device: device)
+        return try? loader.newTexture(URL: url, options: [.SRGB: false])
+    }
+
+    private static func makeSolidTexture(device: MTLDevice, rgba: [UInt8]) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: rgba, bytesPerRow: 4)
+        return tex
+    }
+}
+#endif

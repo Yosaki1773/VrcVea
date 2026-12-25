@@ -1,0 +1,120 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned arm64 IPA
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 15.4
+        run: |
+          if [ -d "/Applications/Xcode_15.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run core SwiftPM unit tests before packaging
+        run: |
+          swift test --package-path ArcPractice/Packages/ChartCore
+          swift test --package-path ArcPractice/Packages/AudioSyncEngine
+          swift test --package-path ArcPractice/Packages/LibraryManager
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate ArcPractice.xcodeproj
+        working-directory: ArcPractice
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        working-directory: ArcPractice
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project ArcPractice.xcodeproj \
+            -scheme ArcPractice
+
+      - name: Build unsigned arm64 iOS app bundle
+        working-directory: ArcPractice
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build \
+            -project ArcPractice.xcodeproj \
+            -scheme ArcPractice \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            | tee build/xcodebuild-device.log
+
+      - name: Package Payload/ArcPractice.app into unsigned IPA
+        working-directory: ArcPractice
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos/ArcPractice.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: Expected .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+
+          file "$APP_PATH/ArcPractice"
+          rm -rf build/ipa_stage build/ArcPractice-unsigned.ipa
+          mkdir -p build/ipa_stage/Payload
+          cp -R "$APP_PATH" build/ipa_stage/Payload/ArcPractice.app
+
+          # Strip any stray signature directory if present so output is cleanly unsigned
+          rm -rf build/ipa_stage/Payload/ArcPractice.app/_CodeSignature
+
+          (cd build/ipa_stage && zip -qry ../ArcPractice-unsigned.ipa Payload)
+
+          ls -lh build/ArcPractice-unsigned.ipa
+          shasum -a 256 build/ArcPractice-unsigned.ipa | tee build/ArcPractice-unsigned.ipa.sha256
+
+      - name: Upload device build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa-build-log
+          path: ArcPractice/build/xcodebuild-device.log
+          if-no-files-found: ignore
+
+      - name: Upload unsigned IPA artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcPractice-unsigned-ipa-${{ inputs.configuration || 'Release' }}
+          path: |
+            ArcPractice/build/ArcPractice-unsigned.ipa
+            ArcPractice/build/ArcPractice-unsigned.ipa.sha256
+          retention-days: 14

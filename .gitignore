@@ -1,0 +1,22 @@
+# Local binaries, staged skin packs & large third-party media packs
+*.ipa
+*.zip
+.DS_Store
+/*.aff
+- Absolute Nihil/
+- Rotaeno/
+ArcPractice/App/BundledSkinAssets/*
+!ArcPractice/App/BundledSkinAssets/.gitkeep
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Xcode & SwiftPM generated artifacts
+ArcPractice/ArcPractice.xcodeproj/
+ArcPractice/build/
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate

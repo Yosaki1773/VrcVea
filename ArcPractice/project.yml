@@ -1,0 +1,46 @@
+name: ArcPractice
+options:
+  bundleIdPrefix: dev.arcpractice
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+
+packages:
+  ChartCore:
+    path: Packages/ChartCore
+  AudioSyncEngine:
+    path: Packages/AudioSyncEngine
+  LibraryManager:
+    path: Packages/LibraryManager
+  TrackRenderer:
+    path: Packages/TrackRenderer
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    from: "0.9.19"
+
+targets:
+  ArcPractice:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App
+        excludes:
+          - BundledSkinAssets
+      - path: App/BundledSkinAssets
+        type: folder
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.arcpractice.app
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: ChartCore
+      - package: AudioSyncEngine
+      - package: LibraryManager
+      - package: TrackRenderer
+      - package: ZIPFoundation

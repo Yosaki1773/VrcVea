@@ -1,0 +1,106 @@
+name: iOS Build & Unit Tests
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "ArcPractice/**"
+      - ".github/workflows/ios-ci.yml"
+  pull_request:
+    paths:
+      - "ArcPractice/**"
+      - ".github/workflows/ios-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-logic-checks:
+    name: Static & Cross-Platform Verifiers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run full-project, audio-sync, batch-import & AFF verifiers
+        run: |
+          python3 ArcPractice/Tools/verify_full_project.py
+          python3 ArcPractice/Tools/verify_pack_batch_import.py
+          python3 ArcPractice/Tools/verify_audio_sync.py
+          python3 ArcPractice/Tools/verify_aff_core.py
+
+  macos-swift-tests-and-ios-build:
+    name: macOS SwiftPM Tests & iOS App Build
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 15.4
+        run: |
+          if [ -d "/Applications/Xcode_15.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run ChartCore XCTest suite
+        run: swift test --package-path ArcPractice/Packages/ChartCore
+
+      - name: Run AudioSyncEngine XCTest suite
+        run: swift test --package-path ArcPractice/Packages/AudioSyncEngine
+
+      - name: Run LibraryManager XCTest suite
+        run: swift test --package-path ArcPractice/Packages/LibraryManager
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate ArcPractice.xcodeproj
+        working-directory: ArcPractice
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        working-directory: ArcPractice
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project ArcPractice.xcodeproj \
+            -scheme ArcPractice
+
+      - name: Build ArcPractice for iOS Simulator (unsigned)
+        working-directory: ArcPractice
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build \
+            -project ArcPractice.xcodeproj \
+            -scheme ArcPractice \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee build/xcodebuild.log
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcodebuild-log
+          path: ArcPractice/build/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Upload unsigned iOS Simulator .app artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcPractice-iOS-Simulator-App
+          path: ArcPractice/build/DerivedData/Build/Products/Debug-iphonesimulator/ArcPractice.app
+          retention-days: 7
