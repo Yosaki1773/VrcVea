@@ -70,6 +70,32 @@ namespace ArcPractice.Tests
         }
 
         [Test]
+        public void CustomRuntimeShaders_AreRegisteredInAlwaysIncludedShaders()
+        {
+            var graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+            Assert.IsNotNull(graphicsAssets);
+            Assert.Greater(graphicsAssets.Length, 0);
+
+            var so = new SerializedObject(graphicsAssets[0]);
+            var prop = so.FindProperty("m_AlwaysIncludedShaders");
+            Assert.IsNotNull(prop);
+
+            var includedNames = new HashSet<string>();
+            for (int i = 0; i < prop.arraySize; i++)
+            {
+                if (prop.GetArrayElementAtIndex(i).objectReferenceValue is Shader s)
+                    includedNames.Add(s.name);
+            }
+
+            foreach (string required in iOSBuildExporter.RequiredRuntimeShaderNames)
+            {
+                Assert.IsTrue(
+                    includedNames.Contains(required),
+                    $"Custom shader '{required}' must be in GraphicsSettings AlwaysIncludedShaders to avoid iOS startup black screen.");
+            }
+        }
+
+        [Test]
         public void IOSPlayerSettings_MatchStage5Requirements()
         {
             Assert.AreEqual("com.arcpractice.app", PlayerSettings.GetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.iOS));

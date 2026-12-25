@@ -20,6 +20,18 @@ namespace ArcPractice.Editor
         public const string BundleId = "com.arcpractice.app";
         public const string TargetIOSVersion = "16.0";
 
+        public static readonly string[] RequiredRuntimeShaderNames =
+        {
+            "ArcPractice/Track",
+            "ArcPractice/Note",
+            "ArcPractice/Arc",
+            "ArcPractice/ArcTap",
+            "ArcPractice/AlphaVfx",
+            "ArcPractice/AdditiveVfx",
+            "ArcPractice/Background",
+            "ArcPractice/BitmapText"
+        };
+
         public static string DefaultExportFullPath =>
             Path.GetFullPath(Path.Combine(Application.dataPath, "..", DefaultExportRelativePath));
 
@@ -60,6 +72,7 @@ namespace ArcPractice.Editor
 
             EnsurePracticeSceneInBuildSettings();
             EnsureNativeIOSPluginImporters();
+            EnsureCustomShadersAlwaysIncluded();
 
             AssetDatabase.SaveAssets();
             Debug.Log("[iOSBuildExporter] Applied recommended iOS 16+ / ARM64 / IL2CPP / ProMotion / Landscape PlayerSettings.");
@@ -243,6 +256,43 @@ namespace ArcPractice.Editor
                     errors.Add($"Missing exported native plugin file: '{requiredPluginFiles[i]}'");
             }
 
+            // Verify all custom runtime shaders survived build stripping inside Data/
+            string dataDir = Path.Combine(xcodeDir, "Data");
+            if (!Directory.Exists(dataDir))
+            {
+                errors.Add("Missing Unity Data directory in exported Xcode project.");
+            }
+            else
+            {
+                string[] assetFiles = Directory.GetFiles(dataDir)
+                    .Where(f =>
+                    {
+                        string n = Path.GetFileName(f);
+                        return n.StartsWith("globalgamemanagers", StringComparison.OrdinalIgnoreCase)
+                            || n.StartsWith("resources.assets", StringComparison.OrdinalIgnoreCase)
+                            || n.StartsWith("sharedassets", StringComparison.OrdinalIgnoreCase)
+                            || n.Equals("level0", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .ToArray();
+
+                var foundShaders = new HashSet<string>(StringComparer.Ordinal);
+                for (int f = 0; f < assetFiles.Length; f++)
+                {
+                    string ascii = System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(assetFiles[f]));
+                    for (int s = 0; s < RequiredRuntimeShaderNames.Length; s++)
+                    {
+                        if (ascii.Contains(RequiredRuntimeShaderNames[s]))
+                            foundShaders.Add(RequiredRuntimeShaderNames[s]);
+                    }
+                }
+
+                for (int s = 0; s < RequiredRuntimeShaderNames.Length; s++)
+                {
+                    if (!foundShaders.Contains(RequiredRuntimeShaderNames[s]))
+                        errors.Add($"Stripped runtime shader '{RequiredRuntimeShaderNames[s]}' not found in exported Data/ assets (must be in GraphicsSettings AlwaysIncludedShaders)");
+                }
+            }
+
             return errors.Count == 0;
         }
 
@@ -254,6 +304,44 @@ namespace ArcPractice.Editor
             if (existing != null && existing.Any(s => s.enabled && s.path == scenePath))
                 return;
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scenePath, true) };
+        }
+
+        public static void EnsureCustomShadersAlwaysIncluded()
+        {
+            var graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+            if (graphicsAssets == null || graphicsAssets.Length == 0) return;
+
+            var so = new SerializedObject(graphicsAssets[0]);
+            var prop = so.FindProperty("m_AlwaysIncludedShaders");
+            if (prop == null || !prop.isArray) return;
+
+            var existing = new HashSet<UnityEngine.Object>();
+            for (int i = 0; i < prop.arraySize; i++)
+            {
+                var elem = prop.GetArrayElementAtIndex(i).objectReferenceValue;
+                if (elem != null) existing.Add(elem);
+            }
+
+            bool changed = false;
+            string[] shaderGuids = AssetDatabase.FindAssets("t:Shader", new[] { "Assets/Shaders" });
+            for (int i = 0; i < shaderGuids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(shaderGuids[i]);
+                Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+                if (shader != null && existing.Add(shader))
+                {
+                    int idx = prop.arraySize;
+                    prop.InsertArrayElementAtIndex(idx);
+                    prop.GetArrayElementAtIndex(idx).objectReferenceValue = shader;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                so.ApplyModifiedPropertiesWithoutUndo();
+                Debug.Log("[iOSBuildExporter] Registered all Assets/Shaders/*.shader into GraphicsSettings AlwaysIncludedShaders.");
+            }
         }
 
         private static void EnsureNativeIOSPluginImporters()

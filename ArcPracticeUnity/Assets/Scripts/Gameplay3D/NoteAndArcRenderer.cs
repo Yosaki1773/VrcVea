@@ -188,10 +188,11 @@ namespace ArcPractice.Gameplay3D
 
         public NoteAndArcRenderer(SkinTextureLoader loader)
         {
-            Shader noteShader = Shader.Find("ArcPractice/Note") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader arcShader = Shader.Find("ArcPractice/Arc") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader arcTapShader = Shader.Find("ArcPractice/ArcTap") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader alphaVfxShader = Shader.Find("ArcPractice/AlphaVfx") ?? Shader.Find("Universal Render Pipeline/Unlit");
+            Shader fallback = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+            Shader noteShader = Shader.Find("ArcPractice/Note") ?? fallback;
+            Shader arcShader = Shader.Find("ArcPractice/Arc") ?? fallback;
+            Shader arcTapShader = Shader.Find("ArcPractice/ArcTap") ?? fallback;
+            Shader alphaVfxShader = Shader.Find("ArcPractice/AlphaVfx") ?? fallback;
 
             _arcTapMesh = NoteMeshDefinitions.CreateArcTap();
             _sfxArcTapMesh = NoteMeshDefinitions.CreateSfxArcTap();

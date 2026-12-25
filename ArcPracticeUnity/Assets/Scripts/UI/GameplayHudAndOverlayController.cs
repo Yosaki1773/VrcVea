@@ -884,8 +884,22 @@ namespace ArcPractice.UI
             _kazesawaSemiBoldFont = Resources.Load<Font>("Fonts/Kazesawa-Semibold");
             _geosansLightFont = Resources.Load<Font>("Fonts/GeosansLight");
 
-            _cjkFallbackFont = Font.CreateDynamicFontFromOSFont(
-                new[] { "PingFang SC", "Heiti SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Helvetica Neue", "Segoe UI", "Arial" }, 24);
+            try
+            {
+                _cjkFallbackFont = Font.CreateDynamicFontFromOSFont(
+                    new[]
+                    {
+                        "PingFangSC-Regular", "PingFangSC-Medium", "PingFang SC",
+                        "STHeitiSC-Light", "Heiti SC", "Hiragino Sans",
+                        "Microsoft YaHei UI", "Hiragino Sans GB",
+                        "HelveticaNeue", "Helvetica Neue", "Segoe UI", "Arial"
+                    }, 24);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[GameplayHudAndOverlayController] OS CJK font fallback unavailable: {ex.Message}");
+                _cjkFallbackFont = null;
+            }
             if (_cjkFallbackFont == null)
                 _cjkFallbackFont = _kazesawaRegularFont ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
@@ -913,7 +927,10 @@ namespace ArcPractice.UI
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0f;
 
-            Shader bgShader = Shader.Find("ArcPractice/Background") ?? Shader.Find("Universal Render Pipeline/Unlit");
+            Shader bgShader = Shader.Find("ArcPractice/Background")
+                ?? Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("UI/Default")
+                ?? Shader.Find("Sprites/Default");
             _bgShaderMat = new Material(bgShader) { renderQueue = 1000 };
             _bgOverlayShaderMat = new Material(bgShader) { renderQueue = 1005 };
 
@@ -1053,7 +1070,9 @@ namespace ArcPractice.UI
             _scorePanelImage.color = Color.white;
 
             // Authentic FreeType stroked ScoreBitmap.png 8-digit tabular counter (exact #503C5A purple outline, zero jitter!)
-            Shader bmpShader = Shader.Find("ArcPractice/BitmapText") ?? Shader.Find("UI/Default");
+            Shader bmpShader = Shader.Find("ArcPractice/BitmapText")
+                ?? Shader.Find("UI/Default")
+                ?? Shader.Find("Sprites/Default");
             _scoreBitmapMat = new Material(bmpShader);
             _scoreBitmapMat.SetColor("_FaceColor", Color.white);
             _scoreBitmapMat.SetColor("_OutlineColor", new Color32(80, 60, 90, 255));

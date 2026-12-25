@@ -68,9 +68,10 @@ namespace ArcPractice.Gameplay3D
 
         public TrackAndGuidesRenderer(SkinTextureLoader loader)
         {
-            Shader trackShader = Shader.Find("ArcPractice/Track") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader alphaVfxShader = Shader.Find("ArcPractice/AlphaVfx") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader additiveShader = Shader.Find("ArcPractice/AdditiveVfx") ?? Shader.Find("Universal Render Pipeline/Unlit");
+            Shader fallback = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+            Shader trackShader = Shader.Find("ArcPractice/Track") ?? fallback;
+            Shader alphaVfxShader = Shader.Find("ArcPractice/AlphaVfx") ?? fallback;
+            Shader additiveShader = Shader.Find("ArcPractice/AdditiveVfx") ?? fallback;
 
             _trackMainMat = CreateTrackMat(trackShader, loader.WhiteFallback, 2900, scrollMode: true, xStart: 36f, xEnd: 988f);
             _borderLeftMat = CreateTrackMat(trackShader, loader.WhiteFallback, 2901, scrollMode: true, xStart: 0f, xEnd: 36f);

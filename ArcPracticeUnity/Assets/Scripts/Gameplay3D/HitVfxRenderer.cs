@@ -67,8 +67,9 @@ namespace ArcPractice.Gameplay3D
 
         public HitVfxRenderer(SkinTextureLoader loader)
         {
-            Shader alphaShader = Shader.Find("ArcPractice/AlphaVfx") ?? Shader.Find("Universal Render Pipeline/Unlit");
-            Shader additiveShader = Shader.Find("ArcPractice/AdditiveVfx") ?? Shader.Find("Universal Render Pipeline/Unlit");
+            Shader fallback = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+            Shader alphaShader = Shader.Find("ArcPractice/AlphaVfx") ?? fallback;
+            Shader additiveShader = Shader.Find("ArcPractice/AdditiveVfx") ?? fallback;
 
             // JudgeParticle.shader uses Premultiplied Alpha (One OneMinusSrcAlpha) so purple-white shatter pops over white track!
             _touchRingMat = CreateMat(alphaShader, loader.WhiteFallback, 3050);

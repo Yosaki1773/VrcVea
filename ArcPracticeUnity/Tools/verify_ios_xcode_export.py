@@ -53,6 +53,17 @@ REQUIRED_PLUGIN_FILES = [
     "Libraries/Plugins/iOS/ArcPracticeAudio/signalsmith-linear/stft.h",
 ]
 
+REQUIRED_RUNTIME_SHADERS = [
+    b"ArcPractice/Track",
+    b"ArcPractice/Note",
+    b"ArcPractice/Arc",
+    b"ArcPractice/ArcTap",
+    b"ArcPractice/AlphaVfx",
+    b"ArcPractice/AdditiveVfx",
+    b"ArcPractice/Background",
+    b"ArcPractice/BitmapText",
+]
+
 
 def verify_export(xcode_dir: Path) -> list[str]:
     errors: list[str] = []
@@ -124,6 +135,35 @@ def verify_export(xcode_dir: Path) -> list[str]:
     ):
         if not (xcode_dir / must_exist).exists():
             errors.append(f"Missing required Unity iOS path: {must_exist}")
+
+    # 6. Verify all custom ArcPractice/* runtime shaders survived Unity stripping in Data/
+    data_dir = xcode_dir / "Data"
+    if data_dir.is_dir():
+        found_shaders: set[bytes] = set()
+        for entry in data_dir.iterdir():
+            if not entry.is_file():
+                continue
+            name_l = entry.name.lower()
+            if not (
+                name_l.startswith("globalgamemanagers")
+                or name_l.startswith("resources.assets")
+                or name_l.startswith("sharedassets")
+                or name_l == "level0"
+            ):
+                continue
+            try:
+                blob = entry.read_bytes()
+            except OSError:
+                continue
+            for shader_name in REQUIRED_RUNTIME_SHADERS:
+                if shader_name in blob:
+                    found_shaders.add(shader_name)
+        for shader_name in REQUIRED_RUNTIME_SHADERS:
+            if shader_name not in found_shaders:
+                errors.append(
+                    f"Missing custom runtime shader '{shader_name.decode()}' in exported Data/ assets "
+                    "(ensure it is in ProjectSettings/GraphicsSettings.asset AlwaysIncludedShaders)"
+                )
 
     return errors
 
